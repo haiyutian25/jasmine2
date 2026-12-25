@@ -58,6 +58,16 @@ class HomeReducerTest {
     }
 
     @Test
+    fun openUiStateIsKeptPerMessage() {
+        var state = HomeReducer.reduce(
+            HomeUiState(),
+            HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "hi"),
+        )
+        state = HomeReducer.reduce(state, HomeMutation.ChatUiStateUpdated(2, "{\"\$step\":1}"))
+        assertEquals("{\"\$step\":1}", state.messages.last().uiState)
+    }
+
+    @Test
     fun configSavedAndSettingsFollowUserIntent() {
         val saved = HomeReducer.reduce(
             HomeUiState(),

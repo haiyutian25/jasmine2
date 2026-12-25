@@ -25,6 +25,7 @@ internal sealed interface HomeMutation {
         val truncated: Boolean,
         val isError: Boolean,
     ) : HomeMutation
+    data class ChatUiStateUpdated(val id: Long, val state: String) : HomeMutation
     data class ChatFailed(val id: Long, val message: String) : HomeMutation
     data class ChatCompleted(val id: Long) : HomeMutation
     data class ChatCancelled(val id: Long) : HomeMutation

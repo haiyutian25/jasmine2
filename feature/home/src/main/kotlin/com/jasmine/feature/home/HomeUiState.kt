@@ -30,6 +30,8 @@ internal data class ChatMessageUi(
     val reasoningSeconds: Int? = null,
     /** 工具调用与结果卡片。 */
     val toolCards: List<ChatToolCardUi> = emptyList(),
+    /** 动态 UI（OpenUI Lang）渲染器保存的状态 JSON。 */
+    val uiState: String? = null,
     val isStreaming: Boolean = false,
     val error: String? = null,
 )
@@ -78,6 +80,9 @@ internal sealed interface HomeUiEvent {
     data class AddAttachment(val name: String) : HomeUiEvent
     data class RemoveAttachment(val index: Int) : HomeUiEvent
     data class SaveConfig(val config: ChatProviderConfig) : HomeUiEvent
+    /** 动态 UI 动作（按钮/表单/@ToAssistant）触发的下一轮用户消息。 */
+    data class SendPrompt(val text: String) : HomeUiEvent
+    data class ChatUiStateChanged(val id: Long, val state: String) : HomeUiEvent
     data object OpenSettings : HomeUiEvent
     data object DismissSettings : HomeUiEvent
     data class SetNavigationStyle(val style: NavigationStyle) : HomeUiEvent

@@ -60,6 +60,9 @@ internal object HomeReducer {
             }
             message.copy(toolCards = cards)
         }
+        is HomeMutation.ChatUiStateUpdated -> updateMessage(state, mutation.id) {
+            it.copy(uiState = mutation.state)
+        }
         is HomeMutation.ChatFailed -> updateMessage(state, mutation.id) {
             it.copy(error = mutation.message, isStreaming = false)
         }.copy(isSending = false)

@@ -1,5 +1,6 @@
 package com.jasmine.feature.home
 
+import android.util.Log
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -79,12 +80,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -105,6 +108,12 @@ import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.NavigationStyle
+import com.openui.compose.OpenUIActionEvent
+import com.openui.compose.OpenUILibrary
+import com.openui.compose.OpenUIView
+import com.openui.compose.rememberOpenUIState
+import com.openui.intelligentui.IntelligentUI
+import com.openui.intelligentui.IntelligentUITheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -122,6 +131,8 @@ internal fun HomeScreenContent(
     state: HomeUiState,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onSendPrompt: (String) -> Unit,
+    onChatUiStateChanged: (Long, String) -> Unit,
     onCancel: () -> Unit,
     onAddAttachment: (String) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
@@ -218,6 +229,10 @@ internal fun HomeScreenContent(
                             lineColor = lineColor,
                             boxColor = boxColor,
                             onCopyResult = { ok -> hint = if (ok) "已复制" else "复制失败" },
+                            onSendPrompt = onSendPrompt,
+                            onUiStateChange = { state ->
+                                onChatUiStateChanged(message.id, state)
+                            },
                         )
                     }
                 }
@@ -618,6 +633,8 @@ private fun ChatMessageItem(
     lineColor: Color,
     boxColor: Color,
     onCopyResult: (Boolean) -> Unit,
+    onSendPrompt: (String) -> Unit,
+    onUiStateChange: (String) -> Unit,
 ) {
     if (message.role == ChatRole.USER) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -642,18 +659,29 @@ private fun ChatMessageItem(
         message.toolCards.forEach { card ->
             ToolCard(card, fgColor, mutedColor, lineColor, errorColor)
         }
+        val openUiSource = remember(message.content) { openUiSource(message.content) }
         if (message.content.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = message.content,
-                    color = fgColor,
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp,
-                    modifier = Modifier.weight(1f, fill = false),
+            if (openUiSource != null) {
+                OpenUiMessage(
+                    source = openUiSource,
+                    isStreaming = message.isStreaming,
+                    savedState = message.uiState,
+                    onSendPrompt = onSendPrompt,
+                    onUiStateChange = onUiStateChange,
                 )
-                if (message.isStreaming) {
-                    Spacer(Modifier.width(4.dp))
-                    PulsingDot(fgColor)
+            } else {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = message.content,
+                        color = fgColor,
+                        fontSize = 16.sp,
+                        lineHeight = 24.sp,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (message.isStreaming) {
+                        Spacer(Modifier.width(4.dp))
+                        PulsingDot(fgColor)
+                    }
                 }
             }
         } else if (message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning }) {
@@ -667,6 +695,70 @@ private fun ChatMessageItem(
                 CopyActionButton(message.content, fgColor, mutedColor, onCopyResult)
             }
         }
+    }
+}
+
+
+/** 助手消息按需显示为动态 UI：识别 OpenUI Lang 程序，普通文本仍按文本渲染。 */
+private val OpenUiRootLine = Regex("(?m)^\\s*root\\s*=")
+
+/** 提取 OpenUI Lang 源码（容忍偶发的 Markdown 代码围栏）；不是 OpenUI 程序返回 null。 */
+private fun openUiSource(content: String): String? {
+    val trimmed = content.trim()
+    if (trimmed.isEmpty()) return null
+    val source = if (trimmed.startsWith("```")) {
+        val firstLineEnd = trimmed.indexOf('\n')
+        if (firstLineEnd < 0) return null
+        val body = trimmed.substring(firstLineEnd + 1)
+        val closing = body.lastIndexOf("```")
+        (if (closing >= 0) body.substring(0, closing) else body).trim()
+    } else {
+        trimmed
+    }
+    return source.takeIf { OpenUiRootLine.containsMatchIn(it) }
+}
+
+@Composable
+private fun OpenUiMessage(
+    source: String,
+    isStreaming: Boolean,
+    savedState: String?,
+    onSendPrompt: (String) -> Unit,
+    onUiStateChange: (String) -> Unit,
+) {
+    val state = rememberOpenUIState(savedState)
+    val uriHandler = LocalUriHandler.current
+    // 与示例 App 一致：用 IntelligentUITheme 让动态 UI 跟随当前 App 的深浅主题渲染。
+    val darkUi = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    IntelligentUITheme(darkTheme = darkUi) {
+        OpenUIView(
+            source = source,
+            isStreaming = isStreaming,
+            library = OpenUILibrary.IntelligentUI,
+            modifier = Modifier.fillMaxWidth(),
+            state = state,
+            onAction = { event ->
+                when (event) {
+                    is OpenUIActionEvent.ContinueConversation -> {
+                        val turn = buildString {
+                            append(event.message)
+                            event.context?.let { append("\nContext: ${it.toJson()}") }
+                            event.formState?.takeIf { it.keys.isNotEmpty() }?.let {
+                                append("\nForm state: ${it.toJson()}")
+                            }
+                        }
+                        onSendPrompt(turn)
+                    }
+                    is OpenUIActionEvent.OpenUrl -> runCatching { uriHandler.openUri(event.url) }
+                        .onFailure { error -> Log.w("JasmineChat", "打开链接失败：${event.url}", error) }
+                    is OpenUIActionEvent.Custom -> Unit
+                }
+            },
+            onError = { errors ->
+                errors.forEach { Log.w("JasmineChat", "动态 UI 渲染错误：${it.message}") }
+            },
+            onStateUpdate = { onUiStateChange(state.toJson()) },
+        )
     }
 }
 
@@ -980,6 +1072,8 @@ private fun HomeContentPreview() {
             ),
             onInputChange = {},
             onSend = {},
+            onSendPrompt = {},
+            onChatUiStateChanged = { _, _ -> },
             onCancel = {},
             onAddAttachment = {},
             onRemoveAttachment = {},

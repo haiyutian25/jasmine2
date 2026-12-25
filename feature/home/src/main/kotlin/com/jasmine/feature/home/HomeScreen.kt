@@ -67,6 +67,10 @@ internal fun HomeScreen(
             state = state,
             onInputChange = { viewModel.onEvent(HomeUiEvent.ChatInputChanged(it)) },
             onSend = { viewModel.onEvent(HomeUiEvent.SendMessage) },
+            onSendPrompt = { text -> viewModel.onEvent(HomeUiEvent.SendPrompt(text)) },
+            onChatUiStateChanged = { id, state ->
+                viewModel.onEvent(HomeUiEvent.ChatUiStateChanged(id, state))
+            },
             onCancel = { viewModel.onEvent(HomeUiEvent.CancelGeneration) },
             onAddAttachment = { name -> viewModel.onEvent(HomeUiEvent.AddAttachment(name)) },
             onRemoveAttachment = { index -> viewModel.onEvent(HomeUiEvent.RemoveAttachment(index)) },

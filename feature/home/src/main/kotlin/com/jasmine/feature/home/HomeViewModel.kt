@@ -91,6 +91,8 @@ internal class HomeViewModel @Inject constructor(
                 agentChatRepository.saveConfig(event.config)
                 dispatch(HomeMutation.ConfigSaved(event.config))
             }
+            is HomeUiEvent.SendPrompt -> sendPrompt(event.text)
+            is HomeUiEvent.ChatUiStateChanged -> dispatch(HomeMutation.ChatUiStateUpdated(event.id, event.state))
             HomeUiEvent.OpenSettings -> dispatch(HomeMutation.SettingsOpened)
             HomeUiEvent.DismissSettings -> dispatch(HomeMutation.SettingsDismissed)
             is HomeUiEvent.SetNavigationStyle -> saveNavigationStyle(event.style)
@@ -115,6 +117,20 @@ internal class HomeViewModel @Inject constructor(
         val text = state.input.trim()
         val attachments = state.attachments
         if ((text.isEmpty() && attachments.isEmpty()) || state.isSending) return
+        val files = attachments.joinToString(" ") { "[$it]" }
+        val fullMessage = listOf(files, text).filter { it.isNotBlank() }.joinToString("\n")
+        startSending(fullMessage)
+    }
+
+    /** 动态 UI 动作发起的下一轮消息：不依赖输入框内容，直接以动作文本发送。 */
+    private fun sendPrompt(text: String) {
+        val message = text.trim()
+        if (message.isEmpty() || uiState.value.isSending) return
+        startSending(message)
+    }
+
+    private fun startSending(fullMessage: String) {
+        val state = uiState.value
         val config = state.config
         if (config.baseUrl.isBlank() || config.model.isBlank() || config.apiKey.isBlank()) {
             enqueueEffect(
@@ -125,8 +141,6 @@ internal class HomeViewModel @Inject constructor(
             )
             return
         }
-        val files = attachments.joinToString(" ") { "[$it]" }
-        val fullMessage = listOf(files, text).filter { it.isNotBlank() }.joinToString("\n")
         val history = state.messages
             .filter { it.role == ChatRole.USER || (it.content.isNotBlank() && it.error == null) }
             .map { ChatTurn(it.role, it.content) }

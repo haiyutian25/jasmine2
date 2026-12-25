@@ -12,6 +12,7 @@ import com.jasmine.domain.repository.AgentChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
@@ -66,13 +67,13 @@ class AgentChatRepositoryImpl @Inject constructor(
     ): Flow<ChatStreamEvent> = callbackFlow {
         val agentRuntime = runtime.getOrElse { error ->
             logger.error("Agent runtime init failed", error)
-            trySend(ChatStreamEvent.Failed("Agent 初始化失败：${error.message ?: error}"))
+            trySendBlocking(ChatStreamEvent.Failed("Agent 初始化失败：${error.message ?: error}"))
             close()
             return@callbackFlow
         }
         val listener = object : FfiSessionListener {
             override fun onDelta(kind: FfiDeltaKind, text: String) {
-                trySend(
+                trySendBlocking(
                     ChatStreamEvent.Delta(
                         kind = if (kind == FfiDeltaKind.REASONING) ChatDeltaKind.REASONING else ChatDeltaKind.TEXT,
                         text = text,
@@ -81,19 +82,19 @@ class AgentChatRepositoryImpl @Inject constructor(
             }
 
             override fun onToolCall(name: String, arguments: String) {
-                trySend(ChatStreamEvent.ToolCall(name, arguments))
+                trySendBlocking(ChatStreamEvent.ToolCall(name, arguments))
             }
 
             override fun onToolResult(name: String, output: String, truncated: Boolean, isError: Boolean) {
-                trySend(ChatStreamEvent.ToolResult(name, output.take(500), truncated, isError))
+                trySendBlocking(ChatStreamEvent.ToolResult(name, output.take(500), truncated, isError))
             }
 
             override fun onError(code: String, message: String) {
-                trySend(ChatStreamEvent.Failed("$code：$message"))
+                trySendBlocking(ChatStreamEvent.Failed("$code：$message"))
             }
 
             override fun onFinished() {
-                trySend(ChatStreamEvent.Completed)
+                trySendBlocking(ChatStreamEvent.Completed)
                 close()
             }
         }
@@ -107,12 +108,12 @@ class AgentChatRepositoryImpl @Inject constructor(
         val handle = try {
             agentRuntime.startSession(request, listener)
         } catch (error: AgentFfiException) {
-            trySend(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
+            trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
             close()
             return@callbackFlow
         } catch (error: Exception) {
             logger.error("Failed to start agent session", error)
-            trySend(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
+            trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
             close()
             return@callbackFlow
         }
