@@ -2,22 +2,49 @@ package com.jasmine.feature.home
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.jasmine.core.designsystem.floating.FloatingActionItem
+import com.jasmine.core.designsystem.floating.FloatingTopBar
 import com.jasmine.core.designsystem.floating.nav.FloatingNav
 import com.jasmine.core.designsystem.floating.nav.FloatingNavAction
 import com.jasmine.core.designsystem.floating.nav.FloatingNavBarStyle
@@ -27,6 +54,7 @@ import com.jasmine.core.designsystem.floating.nav.NavIcons
 import com.jasmine.core.ui.HandlePendingEffects
 import com.jasmine.core.ui.asString
 import com.jasmine.domain.model.NavigationStyle
+import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
@@ -37,8 +65,45 @@ internal fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
+    var sidebarOpen by rememberSaveable { mutableStateOf(false) }
+    val drawerProgress = remember { Animatable(0f) }
+    val coroutineScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) {
+        if (sidebarOpen) drawerProgress.snapTo(1f)
+    }
+
+    val openSidebar: () -> Unit = {
+        sidebarOpen = true
+        coroutineScope.launch {
+            drawerProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+    val closeSidebar: () -> Unit = {
+        sidebarOpen = false
+        coroutineScope.launch {
+            drawerProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+
+    // 侧边栏打开时系统返回先收起侧边栏。
+    BackHandler(enabled = sidebarOpen) {
+        closeSidebar()
+    }
+
     // 系统返回：设置页先退回聊天页，避免直接退出应用
-    BackHandler(enabled = state.isSettingsOpen) {
+    BackHandler(enabled = state.isSettingsOpen && !sidebarOpen) {
         viewModel.onEvent(HomeUiEvent.DismissSettings)
     }
 
@@ -62,75 +127,200 @@ internal fun HomeScreen(
 
     var navState by remember { mutableStateOf(FloatingNavState()) }
 
-    Box(Modifier.fillMaxSize()) {
-        HomeScreenContent(
-            state = state,
-            onInputChange = { viewModel.onEvent(HomeUiEvent.ChatInputChanged(it)) },
-            onSend = { viewModel.onEvent(HomeUiEvent.SendMessage) },
-            onNewConversation = { viewModel.onEvent(HomeUiEvent.NewConversation) },
-            onSendPrompt = { text -> viewModel.onEvent(HomeUiEvent.SendPrompt(text)) },
-            onChatUiStateChanged = { id, state ->
-                viewModel.onEvent(HomeUiEvent.ChatUiStateChanged(id, state))
-            },
-            onCancel = { viewModel.onEvent(HomeUiEvent.CancelGeneration) },
-            onAddAttachment = { name -> viewModel.onEvent(HomeUiEvent.AddAttachment(name)) },
-            onRemoveAttachment = { index -> viewModel.onEvent(HomeUiEvent.RemoveAttachment(index)) },
-            onSaveConfig = { viewModel.onEvent(HomeUiEvent.SaveConfig(it)) },
-            onOpenSettings = { viewModel.onEvent(HomeUiEvent.OpenSettings) },
-            onDismissSettings = { viewModel.onEvent(HomeUiEvent.DismissSettings) },
-            onSelectNavigationStyle = { style -> viewModel.onEvent(HomeUiEvent.SetNavigationStyle(style)) },
-            onSelectAppTheme = { theme -> viewModel.onEvent(HomeUiEvent.SetAppTheme(theme)) },
-            onSelectAppLanguage = { language ->
-                viewModel.onEvent(HomeUiEvent.SetAppLanguage(language))
-            },
-            onCheckForUpdate = { viewModel.onEvent(HomeUiEvent.CheckForUpdate) },
-            onDownloadUpdate = { viewModel.onEvent(HomeUiEvent.DownloadUpdate) },
-            onCancelUpdateDownload = { viewModel.onEvent(HomeUiEvent.CancelUpdateDownload) },
-            onInstallUpdate = { path -> viewModel.onEvent(HomeUiEvent.InstallUpdate(path)) },
-            onDismissError = { viewModel.onEvent(HomeUiEvent.DismissError) },
-            onRecoverBlockedActions = { viewModel.onEvent(HomeUiEvent.RecoverBlockedActions) },
-        )
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
+        val density = LocalDensity.current
+        val drawerWidth = minOf(maxWidth * 0.82f, 320.dp)
+        val drawerWidthPx = with(density) { drawerWidth.toPx() }
+        val mainShape = RoundedCornerShape(28.dp)
+        val scrimInteraction = remember { MutableInteractionSource() }
 
-        FloatingNav(
-            tabs = NavTab.entries,
-            selectedIndex = if (state.isSettingsOpen) NavTab.SETTINGS.ordinal else NavTab.CHAT.ordinal,
-            label = { tab -> stringResource(tab.titleRes) },
-            icon = { tab -> if (tab == NavTab.CHAT) NavIcons.Home else NavIcons.Orders },
-            state = navState,
-            style = FloatingNavStyle(
-                barStyle = if (state.navigationStyle == NavigationStyle.SPRING) {
-                    FloatingNavBarStyle.SPRING
-                } else {
-                    FloatingNavBarStyle.LIQUID
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(drawerWidthPx) {
+                    val edgeSlopPx = 36.dp.toPx()
+                    var dragging = false
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = offset.x <= edgeSlopPx || drawerProgress.value > 0.01f
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (!dragging) return@detectHorizontalDragGestures
+                            change.consume()
+                            val next = (drawerProgress.value + dragAmount / drawerWidthPx)
+                                .coerceIn(0f, 1f)
+                            coroutineScope.launch { drawerProgress.snapTo(next) }
+                        },
+                        onDragEnd = {
+                            if (dragging) {
+                                dragging = false
+                                val open = drawerProgress.value >= 0.35f
+                                sidebarOpen = open
+                                coroutineScope.launch {
+                                    drawerProgress.animateTo(
+                                        targetValue = if (open) 1f else 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            if (dragging) {
+                                dragging = false
+                                coroutineScope.launch {
+                                    drawerProgress.animateTo(
+                                        targetValue = if (sidebarOpen) 1f else 0f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.85f,
+                                            stiffness = Spring.StiffnessMediumLow,
+                                        ),
+                                    )
+                                }
+                            }
+                        },
+                    )
                 },
-            ),
-            onSelect = { index ->
-                viewModel.onEvent(
-                    if (index == NavTab.SETTINGS.ordinal) {
-                        HomeUiEvent.OpenSettings
-                    } else {
-                        HomeUiEvent.DismissSettings
+        ) {
+            // 主界面层：右移 + 缩小 + 轻微变暗，形成向后退的纵深感。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val progress = drawerProgress.value
+                        translationX = drawerWidthPx * 0.72f * progress
+                        scaleX = 1f - 0.12f * progress
+                        scaleY = 1f - 0.12f * progress
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        alpha = 1f - 0.06f * progress
+                        shadowElevation = 18f * progress
+                        shape = if (progress > 0.001f) mainShape else RectangleShape
+                        clip = progress > 0.001f
                     },
+            ) {
+                HomeScreenContent(
+                    state = state,
+                    onInputChange = { viewModel.onEvent(HomeUiEvent.ChatInputChanged(it)) },
+                    onSend = { viewModel.onEvent(HomeUiEvent.SendMessage) },
+                    onNewConversation = { viewModel.onEvent(HomeUiEvent.NewConversation) },
+                    onSendPrompt = { text -> viewModel.onEvent(HomeUiEvent.SendPrompt(text)) },
+                    onChatUiStateChanged = { id, state ->
+                        viewModel.onEvent(HomeUiEvent.ChatUiStateChanged(id, state))
+                    },
+                    onCancel = { viewModel.onEvent(HomeUiEvent.CancelGeneration) },
+                    onAddAttachment = { name -> viewModel.onEvent(HomeUiEvent.AddAttachment(name)) },
+                    onRemoveAttachment = { index -> viewModel.onEvent(HomeUiEvent.RemoveAttachment(index)) },
+                    onSaveConfig = { config -> viewModel.onEvent(HomeUiEvent.SaveConfig(config)) },
+                    onOpenSettings = { viewModel.onEvent(HomeUiEvent.OpenSettings) },
+                    onDismissSettings = { viewModel.onEvent(HomeUiEvent.DismissSettings) },
+                    onSelectNavigationStyle = { style -> viewModel.onEvent(HomeUiEvent.SetNavigationStyle(style)) },
+                    onSelectAppTheme = { theme -> viewModel.onEvent(HomeUiEvent.SetAppTheme(theme)) },
+                    onSelectAppLanguage = { language ->
+                        viewModel.onEvent(HomeUiEvent.SetAppLanguage(language))
+                    },
+                    onCheckForUpdate = { viewModel.onEvent(HomeUiEvent.CheckForUpdate) },
+                    onDownloadUpdate = { viewModel.onEvent(HomeUiEvent.DownloadUpdate) },
+                    onCancelUpdateDownload = { viewModel.onEvent(HomeUiEvent.CancelUpdateDownload) },
+                    onInstallUpdate = { path -> viewModel.onEvent(HomeUiEvent.InstallUpdate(path)) },
+                    onDismissError = { viewModel.onEvent(HomeUiEvent.DismissError) },
+                    onRecoverBlockedActions = { viewModel.onEvent(HomeUiEvent.RecoverBlockedActions) },
                 )
-                navState = navState.fold()
-            },
-            onAction = { action ->
-                navState = when (action) {
-                    is FloatingNavAction.Dragged -> navState.dragged(action.dxPx, action.dyPx)
-                    is FloatingNavAction.Released -> {
-                        if (!action.moved && navState.isTap(action.moved, action.travelledPx)) {
-                            navState.open()
+
+                FloatingNav(
+                    tabs = NavTab.entries,
+                    selectedIndex = if (state.isSettingsOpen) NavTab.SETTINGS.ordinal else NavTab.CHAT.ordinal,
+                    label = { tab -> stringResource(tab.titleRes) },
+                    icon = { tab -> if (tab == NavTab.CHAT) NavIcons.Home else NavIcons.Orders },
+                    state = navState,
+                    style = FloatingNavStyle(
+                        barStyle = if (state.navigationStyle == NavigationStyle.SPRING) {
+                            FloatingNavBarStyle.SPRING
                         } else {
-                            navState.released(action.moved)
+                            FloatingNavBarStyle.LIQUID
+                        },
+                    ),
+                    onSelect = { index ->
+                        viewModel.onEvent(
+                            if (index == NavTab.SETTINGS.ordinal) {
+                                HomeUiEvent.OpenSettings
+                            } else {
+                                HomeUiEvent.DismissSettings
+                            },
+                        )
+                        navState = navState.fold()
+                    },
+                    onAction = { action ->
+                        navState = when (action) {
+                            is FloatingNavAction.Dragged -> navState.dragged(action.dxPx, action.dyPx)
+                            is FloatingNavAction.Released -> {
+                                if (!action.moved && navState.isTap(action.moved, action.travelledPx)) {
+                                    navState.open()
+                                } else {
+                                    navState.released(action.moved)
+                                }
+                            }
+                            FloatingNavAction.FoldBack -> navState.fold()
+                            FloatingNavAction.Interaction -> navState
+                            is FloatingNavAction.MetricsChanged -> navState.copy(metrics = action.metrics)
                         }
-                    }
-                    FloatingNavAction.FoldBack -> navState.fold()
-                    FloatingNavAction.Interaction -> navState
-                    is FloatingNavAction.MetricsChanged -> navState.copy(metrics = action.metrics)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                // 左上角悬浮按钮：打开左侧边栏。
+                FloatingTopBar(
+                    items = listOf(
+                        FloatingActionItem(
+                            id = "sidebar",
+                            contentDescription = "侧边栏",
+                            icon = Icons.Filled.Menu,
+                            onClick = openSidebar,
+                        ),
+                    ),
+                    modifier = Modifier.align(Alignment.TopStart),
+                    style = surfaceFloatingStyle(),
+                )
+            }
+
+            // 遮罩：位于主界面之上、侧边栏之下；仅打开时拦截点击，避免关闭状态挡住主界面交互。
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = drawerProgress.value }
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .then(
+                        if (sidebarOpen) {
+                            Modifier.clickable(
+                                interactionSource = scrimInteraction,
+                                indication = null,
+                            ) { closeSidebar() }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+
+            // 侧边栏：从左侧滑出，绘制在主界面前方；内容暂保持空白。
+            Surface(
+                modifier = Modifier
+                    .width(drawerWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = -drawerWidthPx * (1f - drawerProgress.value)
+                    },
+                shape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 18.dp,
+            ) {
+                Box(Modifier.fillMaxSize())
+            }
+        }
     }
 }
 
