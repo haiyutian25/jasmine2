@@ -66,12 +66,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -85,6 +87,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -95,9 +98,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hrm.markdown.parser.MarkdownParserConfig
+import com.hrm.markdown.renderer.Markdown
+import com.hrm.markdown.renderer.MarkdownDefaults
 import com.jasmine.core.designsystem.JasmineTheme
 import com.jasmine.core.designsystem.floating.FloatingActionItem
 import com.jasmine.core.designsystem.floating.FloatingTopBar
@@ -186,15 +193,36 @@ internal fun HomeScreenContent(
     }
 
     val listState = rememberLazyListState()
-    val last = state.messages.lastOrNull()
-    LaunchedEffect(
-        state.messages.size,
-        last?.content?.length,
-        last?.reasoning?.length,
-        last?.toolCards?.size,
-    ) {
-        if (state.messages.isNotEmpty()) {
-            listState.animateScrollToItem(state.messages.lastIndex)
+    val messages = state.messages
+    val last = messages.lastOrNull()
+    val coroutineScope = rememberCoroutineScope()
+    var followBottom by rememberSaveable { mutableStateOf(true) }
+    var lastMessageSize by remember { mutableStateOf(IntSize.Zero) }
+    val isAtBottom by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()
+            layout.totalItemsCount == 0 || (
+                lastVisible != null &&
+                    lastVisible.index == layout.totalItemsCount - 1 &&
+                    lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 8
+                )
+        }
+    }
+    // 用户主动上滑（向后滚动）时暂停自动跟随；回到底部后自动恢复。
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to listState.lastScrolledBackward }
+            .collect { (scrolling, backward) ->
+                if (scrolling && backward) followBottom = false
+            }
+    }
+    LaunchedEffect(isAtBottom) {
+        if (isAtBottom) followBottom = true
+    }
+    // 不只监听文本长度：监听最后一条消息容器的布局尺寸变化（Markdown 代码块/公式/图片/表格等高度变化都会触发）。
+    LaunchedEffect(last?.id, lastMessageSize, messages.size, followBottom) {
+        if (messages.isNotEmpty() && followBottom) {
+            listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
         }
     }
 
@@ -215,25 +243,65 @@ internal fun HomeScreenContent(
                     color = fgColor,
                 )
             } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 56.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(state.messages, key = { it.id }) { message ->
-                        ChatMessageItem(
-                            message = message,
-                            fgColor = fgColor,
-                            mutedColor = mutedColor,
-                            lineColor = lineColor,
-                            boxColor = boxColor,
-                            onCopyResult = { ok -> hint = if (ok) "已复制" else "复制失败" },
-                            onSendPrompt = onSendPrompt,
-                            onUiStateChange = { state ->
-                                onChatUiStateChanged(message.id, state)
+                Box(Modifier.fillMaxWidth().weight(1f)) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 56.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(messages, key = { it.id }) { message ->
+                            val isLast = message.id == last?.id
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isLast) {
+                                            Modifier.onGloballyPositioned { coordinates ->
+                                                lastMessageSize = coordinates.size
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
+                                ChatMessageItem(
+                                    message = message,
+                                    fgColor = fgColor,
+                                    mutedColor = mutedColor,
+                                    lineColor = lineColor,
+                                    boxColor = boxColor,
+                                    onCopyResult = { ok -> hint = if (ok) "已复制" else "复制失败" },
+                                    onSendPrompt = onSendPrompt,
+                                    onUiStateChange = { uiState ->
+                                        onChatUiStateChanged(message.id, uiState)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    if (!isAtBottom) {
+                        Surface(
+                            onClick = {
+                                followBottom = true
+                                coroutineScope.launch {
+                                    listState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                                }
                             },
-                        )
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 12.dp),
+                        ) {
+                            Text(
+                                text = "回到底部 ↓",
+                                color = fgColor,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -670,19 +738,14 @@ private fun ChatMessageItem(
                     onUiStateChange = onUiStateChange,
                 )
             } else {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = message.content,
-                        color = fgColor,
-                        fontSize = 16.sp,
-                        lineHeight = 24.sp,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (message.isStreaming) {
-                        Spacer(Modifier.width(4.dp))
-                        PulsingDot(fgColor)
-                    }
-                }
+                Markdown(
+                    markdown = message.content,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = MarkdownDefaults.material3Colors(),
+                    enableScroll = false,
+                    isStreaming = message.isStreaming,
+                    parserConfig = MarkdownParserConfig.LlmStreaming,
+                )
             }
         } else if (message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning }) {
             ShimmerText("正在等待响应…", mutedColor, fgColor)
@@ -979,33 +1042,6 @@ private fun ShimmerText(
         end = Offset(phase * 300f + 120f, 0f),
     )
     Text(text = text, modifier = modifier, style = TextStyle(fontSize = fontSize, brush = brush))
-}
-
-@Composable
-private fun PulsingDot(color: Color) {
-    val transition = rememberInfiniteTransition(label = "typing-dot")
-    val scale by transition.animateFloatValue(
-        initialValue = 1f,
-        targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "dot-scale",
-    )
-    val alpha by transition.animateFloatValue(
-        initialValue = 1f,
-        targetValue = 0.5f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "dot-alpha",
-    )
-    Box(
-        Modifier
-            .size(10.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                this.alpha = alpha
-            }
-            .background(color, CircleShape),
-    )
 }
 
 @Composable
