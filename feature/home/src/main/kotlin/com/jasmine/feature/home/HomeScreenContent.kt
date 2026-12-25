@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -138,6 +139,7 @@ internal fun HomeScreenContent(
     state: HomeUiState,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onNewConversation: () -> Unit,
     onSendPrompt: (String) -> Unit,
     onChatUiStateChanged: (Long, String) -> Unit,
     onCancel: () -> Unit,
@@ -332,6 +334,12 @@ internal fun HomeScreenContent(
 
         FloatingTopBar(
             items = listOf(
+                FloatingActionItem(
+                    id = "new_chat",
+                    contentDescription = "新对话",
+                    icon = Icons.Filled.Add,
+                    onClick = onNewConversation,
+                ),
                 FloatingActionItem(
                     id = "settings",
                     contentDescription = stringResource(R.string.settings_title),
@@ -1108,6 +1116,7 @@ private fun HomeContentPreview() {
             ),
             onInputChange = {},
             onSend = {},
+            onNewConversation = {},
             onSendPrompt = {},
             onChatUiStateChanged = { _, _ -> },
             onCancel = {},

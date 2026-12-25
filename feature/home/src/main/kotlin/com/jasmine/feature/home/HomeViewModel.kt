@@ -85,6 +85,7 @@ internal class HomeViewModel @Inject constructor(
             is HomeUiEvent.ChatInputChanged -> dispatch(HomeMutation.ChatInputChanged(event.text))
             HomeUiEvent.SendMessage -> sendMessage()
             HomeUiEvent.CancelGeneration -> cancelGeneration()
+            HomeUiEvent.NewConversation -> newConversation()
             is HomeUiEvent.AddAttachment -> dispatch(HomeMutation.ChatAttachmentAdded(event.name))
             is HomeUiEvent.RemoveAttachment -> dispatch(HomeMutation.ChatAttachmentRemoved(event.index))
             is HomeUiEvent.SaveConfig -> {
@@ -221,6 +222,17 @@ internal class HomeViewModel @Inject constructor(
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
+    }
+
+    /** 新对话：停止进行中的生成并清空消息列表，Rust 侧下一轮不再收到旧历史。 */
+    private fun newConversation() {
+        if (uiState.value.isSending) {
+            cancelGeneration()
+        }
+        activeAssistantId = null
+        reasoningMessageId = null
+        reasoningStartedAt = null
+        dispatch(HomeMutation.ConversationCleared)
     }
 
     /**

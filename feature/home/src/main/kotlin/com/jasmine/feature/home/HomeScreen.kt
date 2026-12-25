@@ -67,6 +67,7 @@ internal fun HomeScreen(
             state = state,
             onInputChange = { viewModel.onEvent(HomeUiEvent.ChatInputChanged(it)) },
             onSend = { viewModel.onEvent(HomeUiEvent.SendMessage) },
+            onNewConversation = { viewModel.onEvent(HomeUiEvent.NewConversation) },
             onSendPrompt = { text -> viewModel.onEvent(HomeUiEvent.SendPrompt(text)) },
             onChatUiStateChanged = { id, state ->
                 viewModel.onEvent(HomeUiEvent.ChatUiStateChanged(id, state))

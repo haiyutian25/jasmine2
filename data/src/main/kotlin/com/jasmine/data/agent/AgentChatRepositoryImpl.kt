@@ -19,7 +19,10 @@ import kotlinx.coroutines.flow.flowOn
 import uniffi.agent_ffi.AgentFfiException
 import uniffi.agent_ffi.AgentRuntime
 import uniffi.agent_ffi.FfiDeltaKind
+import uniffi.agent_ffi.FfiMessage
+import uniffi.agent_ffi.FfiRole
 import uniffi.agent_ffi.FfiSessionListener
+import uniffi.agent_ffi.FfiTurnMetrics
 import uniffi.agent_ffi.SessionHandle
 import uniffi.agent_ffi.SessionRequest
 import java.util.concurrent.atomic.AtomicReference
@@ -97,9 +100,36 @@ class AgentChatRepositoryImpl @Inject constructor(
                 trySendBlocking(ChatStreamEvent.Completed)
                 close()
             }
+
+            override fun onTurnMetrics(metrics: FfiTurnMetrics) {
+                logger.warn(
+                    "Agent turn metrics: turnId=${metrics.turnId} success=${metrics.success} " +
+                        "latencyMs=${metrics.latencyMs} firstTokenMs=${metrics.firstTokenMs ?: -1} " +
+                        "promptTokens=${metrics.promptTokens} completionTokens=${metrics.completionTokens} " +
+                        "cachedPromptTokens=${metrics.cachedPromptTokens} " +
+                        "cacheWritePromptTokens=${metrics.cacheWritePromptTokens} " +
+                        "reasoningTokens=${metrics.reasoningTokens} hasUsage=${metrics.hasUsage} " +
+                        "retries=${metrics.retries} modelCalls=${metrics.modelCalls} " +
+                        "toolCalls=${metrics.toolCalls}",
+                )
+            }
+
+            override fun onRetry(attempt: UInt, delayMs: ULong, layer: String) {
+                logger.warn(
+                    "Agent retry: layer=$layer attempt=$attempt delayMs=$delayMs",
+                )
+            }
         }
         val request = SessionRequest(
-            prompt = buildPrompt(history, message),
+            prompt = message,
+            history = history.map { turn ->
+                FfiMessage(
+                    role = if (turn.role == ChatRole.USER) FfiRole.USER else FfiRole.ASSISTANT,
+                    content = turn.content,
+                    toolCalls = emptyList(),
+                    toolCallId = null,
+                )
+            },
             protocol = config.protocol.trim().ifBlank { null },
             baseUrl = config.baseUrl.trim(),
             apiKey = config.apiKey.trim(),
@@ -126,16 +156,6 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     override fun cancel() {
         activeHandle.getAndSet(null)?.let { handle -> runCatching { handle.cancel() } }
-    }
-
-    /** Rust 会话只接受一条用户输入；把历史对话拼进 prompt，保持多轮上下文。 */
-    private fun buildPrompt(history: List<ChatTurn>, message: String): String {
-        if (history.isEmpty()) return message
-        val transcript = history.joinToString("\n") { turn ->
-            val who = if (turn.role == ChatRole.USER) "用户" else "助手"
-            "$who：${turn.content}"
-        }
-        return "以下是之前的对话记录：\n$transcript\n\n用户：$message"
     }
 
     private companion object {

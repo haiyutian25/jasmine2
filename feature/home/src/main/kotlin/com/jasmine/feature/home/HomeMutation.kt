@@ -29,6 +29,7 @@ internal sealed interface HomeMutation {
     data class ChatFailed(val id: Long, val message: String) : HomeMutation
     data class ChatCompleted(val id: Long) : HomeMutation
     data class ChatCancelled(val id: Long) : HomeMutation
+    data object ConversationCleared : HomeMutation
     data class NavigationStyleLoaded(val style: NavigationStyle) : HomeMutation
     data class AppThemeLoaded(val theme: AppTheme) : HomeMutation
     data class AppLanguageLoaded(val language: AppLanguage) : HomeMutation

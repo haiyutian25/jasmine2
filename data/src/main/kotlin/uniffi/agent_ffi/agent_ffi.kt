@@ -723,7 +723,13 @@ internal interface UniffiCallbackInterfaceFfiSessionListenerMethod3 : com.sun.jn
 internal interface UniffiCallbackInterfaceFfiSessionListenerMethod4 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "onDelta", "onToolCall", "onToolResult", "onError", "onFinished")
+internal interface UniffiCallbackInterfaceFfiSessionListenerMethod5 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`metrics`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceFfiSessionListenerMethod6 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onDelta", "onToolCall", "onToolResult", "onError", "onFinished", "onTurnMetrics", "onRetry")
 internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
@@ -732,6 +738,8 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
     @JvmField internal var `onToolResult`: UniffiCallbackInterfaceFfiSessionListenerMethod2? = null,
     @JvmField internal var `onError`: UniffiCallbackInterfaceFfiSessionListenerMethod3? = null,
     @JvmField internal var `onFinished`: UniffiCallbackInterfaceFfiSessionListenerMethod4? = null,
+    @JvmField internal var `onTurnMetrics`: UniffiCallbackInterfaceFfiSessionListenerMethod5? = null,
+    @JvmField internal var `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod6? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -741,7 +749,9 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
         `onToolResult`: UniffiCallbackInterfaceFfiSessionListenerMethod2? = null,
         `onError`: UniffiCallbackInterfaceFfiSessionListenerMethod3? = null,
         `onFinished`: UniffiCallbackInterfaceFfiSessionListenerMethod4? = null,
-    ): UniffiVTableCallbackInterfaceFfiSessionListener(`uniffiFree`,`uniffiClone`,`onDelta`,`onToolCall`,`onToolResult`,`onError`,`onFinished`,), Structure.ByValue
+        `onTurnMetrics`: UniffiCallbackInterfaceFfiSessionListenerMethod5? = null,
+        `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod6? = null,
+    ): UniffiVTableCallbackInterfaceFfiSessionListener(`uniffiFree`,`uniffiClone`,`onDelta`,`onToolCall`,`onToolResult`,`onError`,`onFinished`,`onTurnMetrics`,`onRetry`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceFfiSessionListener) {
         `uniffiFree` = other.`uniffiFree`
@@ -751,6 +761,8 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
         `onToolResult` = other.`onToolResult`
         `onError` = other.`onError`
         `onFinished` = other.`onFinished`
+        `onTurnMetrics` = other.`onTurnMetrics`
+        `onRetry` = other.`onRetry`
     }
 
 }
@@ -792,6 +804,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_error(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_finished(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_turn_metrics(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_sessionhandle_cancel(
     ): Int
@@ -846,6 +862,10 @@ internal object UniffiLib {
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_error(`ptr`: Long,`code`: RustBuffer.ByValue,`message`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_finished(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_turn_metrics(`ptr`: Long,`metrics`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_retry(`ptr`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_agent_ffi_fn_clone_sessionhandle(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -993,6 +1013,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_finished() and 0xFFFF) != 50420) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_turn_metrics() and 0xFFFF) != 48995) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry() and 0xFFFF) != 47937) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_sessionhandle_cancel() and 0xFFFF) != 46552) {
@@ -1212,6 +1238,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterULong: FfiConverter<ULong, Long> {
+    override fun lift(value: Long): ULong {
+        return value.toULong()
+    }
+
+    override fun read(buf: ByteBuffer): ULong {
+        return lift(buf.getLong())
+    }
+
+    override fun lower(value: ULong): Long {
+        return value.toLong()
+    }
+
+    override fun allocationSize(value: ULong) = 8UL
+
+    override fun write(value: ULong, buf: ByteBuffer) {
+        buf.putLong(value.toLong())
     }
 }
 
@@ -1708,6 +1757,13 @@ public interface FfiSessionListener {
     
     fun `onFinished`()
     
+    fun `onTurnMetrics`(`metrics`: FfiTurnMetrics)
+    
+    /**
+     * 发生一次重试（`layer` 为 `request` / `stream`）。
+     */
+    fun `onRetry`(`attempt`: kotlin.UInt, `delayMs`: kotlin.ULong, `layer`: kotlin.String)
+    
     companion object
 }
 
@@ -1890,6 +1946,37 @@ open class FfiSessionListenerImpl: Disposable, AutoCloseable, FfiSessionListener
     
     
 
+    override fun `onTurnMetrics`(`metrics`: FfiTurnMetrics)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_ffisessionlistener_on_turn_metrics(
+        it,
+        
+        FfiConverterTypeFfiTurnMetrics.lower(`metrics`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * 发生一次重试（`layer` 为 `request` / `stream`）。
+     */override fun `onRetry`(`attempt`: kotlin.UInt, `delayMs`: kotlin.ULong, `layer`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_ffisessionlistener_on_retry(
+        it,
+        
+        FfiConverterUInt.lower(`attempt`),
+        FfiConverterULong.lower(`delayMs`),
+        FfiConverterString.lower(`layer`),_status)
+}
+    }
+    
+    
+
     
 
     
@@ -1973,6 +2060,32 @@ internal object uniffiCallbackInterfaceFfiSessionListener {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
+    internal object `onTurnMetrics`: UniffiCallbackInterfaceFfiSessionListenerMethod5 {
+        override fun callback(`uniffiHandle`: Long,`metrics`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeFfiSessionListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onTurnMetrics`(
+                    FfiConverterTypeFfiTurnMetrics.lift(`metrics`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod6 {
+        override fun callback(`uniffiHandle`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeFfiSessionListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onRetry`(
+                    FfiConverterUInt.lift(`attempt`),
+                    FfiConverterULong.lift(`delayMs`),
+                    FfiConverterString.lift(`layer`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
 
     internal object uniffiFree: UniffiCallbackInterfaceFree {
         override fun callback(handle: Long) {
@@ -1994,6 +2107,8 @@ internal object uniffiCallbackInterfaceFfiSessionListener {
         `onToolResult`,
         `onError`,
         `onFinished`,
+        `onTurnMetrics`,
+        `onRetry`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -2421,6 +2536,199 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
 
 
 
+/**
+ * 结构化历史消息：支持 assistant tool_calls 与工具结果回灌。
+ */
+data class FfiMessage (
+    var `role`: FfiRole
+    , 
+    var `content`: kotlin.String
+    , 
+    var `toolCalls`: List<FfiToolCall>
+    , 
+    var `toolCallId`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiMessage: FfiConverterRustBuffer<FfiMessage> {
+    override fun read(buf: ByteBuffer): FfiMessage {
+        return FfiMessage(
+            FfiConverterTypeFfiRole.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiToolCall.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiMessage) = (
+            FfiConverterTypeFfiRole.allocationSize(value.`role`) +
+            FfiConverterString.allocationSize(value.`content`) +
+            FfiConverterSequenceTypeFfiToolCall.allocationSize(value.`toolCalls`) +
+            FfiConverterOptionalString.allocationSize(value.`toolCallId`)
+    )
+
+    override fun write(value: FfiMessage, buf: ByteBuffer) {
+            FfiConverterTypeFfiRole.write(value.`role`, buf)
+            FfiConverterString.write(value.`content`, buf)
+            FfiConverterSequenceTypeFfiToolCall.write(value.`toolCalls`, buf)
+            FfiConverterOptionalString.write(value.`toolCallId`, buf)
+    }
+}
+
+
+
+/**
+ * 历史消息中的一次助手工具调用。
+ */
+data class FfiToolCall (
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `arguments`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiToolCall: FfiConverterRustBuffer<FfiToolCall> {
+    override fun read(buf: ByteBuffer): FfiToolCall {
+        return FfiToolCall(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiToolCall) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`arguments`)
+    )
+
+    override fun write(value: FfiToolCall, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`arguments`, buf)
+    }
+}
+
+
+
+/**
+ * 一轮对话的观测指标，会话结束时回调一次。
+ */
+data class FfiTurnMetrics (
+    var `turnId`: kotlin.ULong
+    , 
+    var `latencyMs`: kotlin.ULong
+    , 
+    var `firstTokenMs`: kotlin.ULong?
+    , 
+    var `promptTokens`: kotlin.ULong
+    , 
+    var `completionTokens`: kotlin.ULong
+    , 
+    var `cachedPromptTokens`: kotlin.ULong
+    , 
+    var `cacheWritePromptTokens`: kotlin.ULong
+    , 
+    var `reasoningTokens`: kotlin.ULong
+    , 
+    var `hasUsage`: kotlin.Boolean
+    , 
+    var `retries`: kotlin.UInt
+    , 
+    var `modelCalls`: kotlin.UInt
+    , 
+    var `toolCalls`: kotlin.UInt
+    , 
+    var `success`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiTurnMetrics: FfiConverterRustBuffer<FfiTurnMetrics> {
+    override fun read(buf: ByteBuffer): FfiTurnMetrics {
+        return FfiTurnMetrics(
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiTurnMetrics) = (
+            FfiConverterULong.allocationSize(value.`turnId`) +
+            FfiConverterULong.allocationSize(value.`latencyMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`firstTokenMs`) +
+            FfiConverterULong.allocationSize(value.`promptTokens`) +
+            FfiConverterULong.allocationSize(value.`completionTokens`) +
+            FfiConverterULong.allocationSize(value.`cachedPromptTokens`) +
+            FfiConverterULong.allocationSize(value.`cacheWritePromptTokens`) +
+            FfiConverterULong.allocationSize(value.`reasoningTokens`) +
+            FfiConverterBoolean.allocationSize(value.`hasUsage`) +
+            FfiConverterUInt.allocationSize(value.`retries`) +
+            FfiConverterUInt.allocationSize(value.`modelCalls`) +
+            FfiConverterUInt.allocationSize(value.`toolCalls`) +
+            FfiConverterBoolean.allocationSize(value.`success`)
+    )
+
+    override fun write(value: FfiTurnMetrics, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`turnId`, buf)
+            FfiConverterULong.write(value.`latencyMs`, buf)
+            FfiConverterOptionalULong.write(value.`firstTokenMs`, buf)
+            FfiConverterULong.write(value.`promptTokens`, buf)
+            FfiConverterULong.write(value.`completionTokens`, buf)
+            FfiConverterULong.write(value.`cachedPromptTokens`, buf)
+            FfiConverterULong.write(value.`cacheWritePromptTokens`, buf)
+            FfiConverterULong.write(value.`reasoningTokens`, buf)
+            FfiConverterBoolean.write(value.`hasUsage`, buf)
+            FfiConverterUInt.write(value.`retries`, buf)
+            FfiConverterUInt.write(value.`modelCalls`, buf)
+            FfiConverterUInt.write(value.`toolCalls`, buf)
+            FfiConverterBoolean.write(value.`success`, buf)
+    }
+}
+
+
+
 data class ModuleInfo (
     var `id`: kotlin.String
     , 
@@ -2463,6 +2771,11 @@ data class SessionRequest (
     var `prompt`: kotlin.String
     , 
     /**
+     * 本轮之前的结构化对话历史（不含当前消息）。
+     */
+    var `history`: List<FfiMessage>
+    , 
+    /**
      * `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。
      */
     var `protocol`: kotlin.String?
@@ -2489,6 +2802,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
     override fun read(buf: ByteBuffer): SessionRequest {
         return SessionRequest(
             FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiMessage.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -2498,6 +2812,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
 
     override fun allocationSize(value: SessionRequest) = (
             FfiConverterString.allocationSize(value.`prompt`) +
+            FfiConverterSequenceTypeFfiMessage.allocationSize(value.`history`) +
             FfiConverterOptionalString.allocationSize(value.`protocol`) +
             FfiConverterString.allocationSize(value.`baseUrl`) +
             FfiConverterString.allocationSize(value.`apiKey`) +
@@ -2506,6 +2821,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
 
     override fun write(value: SessionRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`prompt`, buf)
+            FfiConverterSequenceTypeFfiMessage.write(value.`history`, buf)
             FfiConverterOptionalString.write(value.`protocol`, buf)
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`apiKey`, buf)
@@ -2691,6 +3007,76 @@ public object FfiConverterTypeFfiDeltaKind: FfiConverterRustBuffer<FfiDeltaKind>
 
 
 
+/**
+ * 历史消息角色。
+ */
+
+enum class FfiRole {
+    
+    USER,
+    ASSISTANT,
+    TOOL;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiRole: FfiConverterRustBuffer<FfiRole> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiRole.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiRole) = 4UL
+
+    override fun write(value: FfiRole, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?> {
+    override fun read(buf: ByteBuffer): kotlin.ULong? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterULong.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.ULong?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterULong.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.ULong?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterULong.write(value, buf)
+        }
+    }
+}
+
+
+
 
 /**
  * @suppress
@@ -2745,6 +3131,62 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiMessage: FfiConverterRustBuffer<List<FfiMessage>> {
+    override fun read(buf: ByteBuffer): List<FfiMessage> {
+        val len = buf.getInt()
+        return List<FfiMessage>(len) {
+            FfiConverterTypeFfiMessage.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiMessage>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiMessage.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiMessage>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiMessage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiToolCall: FfiConverterRustBuffer<List<FfiToolCall>> {
+    override fun read(buf: ByteBuffer): List<FfiToolCall> {
+        val len = buf.getInt()
+        return List<FfiToolCall>(len) {
+            FfiConverterTypeFfiToolCall.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiToolCall>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiToolCall.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiToolCall>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiToolCall.write(it, buf)
         }
     }
 }

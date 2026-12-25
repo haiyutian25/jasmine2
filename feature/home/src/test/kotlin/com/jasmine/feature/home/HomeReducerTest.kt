@@ -77,4 +77,17 @@ class HomeReducerTest {
         assertTrue(HomeReducer.reduce(HomeUiState(), HomeMutation.SettingsOpened).isSettingsOpen)
         assertFalse(HomeReducer.reduce(HomeUiState(isSettingsOpen = true), HomeMutation.SettingsDismissed).isSettingsOpen)
     }
+
+    @Test
+    fun conversationClearedStartsNewChat() {
+        var state = HomeReducer.reduce(
+            HomeUiState(input = "旧输入", attachments = listOf("照片")),
+            HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "你好"),
+        )
+        state = HomeReducer.reduce(state, HomeMutation.ConversationCleared)
+        assertTrue(state.messages.isEmpty())
+        assertEquals("", state.input)
+        assertTrue(state.attachments.isEmpty())
+        assertFalse(state.isSending)
+    }
 }

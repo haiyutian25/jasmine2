@@ -52,7 +52,10 @@ internal object HomeReducer {
                 isRunning = false,
                 isError = mutation.isError,
             )
-            val runningIndex = message.toolCards.indexOfLast { it.isRunning }
+            val runningIndex = message.toolCards
+                .indexOfLast { it.isRunning && it.title.contains(mutation.name) }
+                .takeIf { it >= 0 }
+                ?: message.toolCards.indexOfLast { it.isRunning }
             val cards = if (runningIndex >= 0) {
                 message.toolCards.mapIndexed { index, card -> if (index == runningIndex) finished else card }
             } else {
@@ -78,6 +81,13 @@ internal object HomeReducer {
                 },
             )
         }.copy(isSending = false)
+        HomeMutation.ConversationCleared -> state.copy(
+            messages = emptyList(),
+            input = "",
+            attachments = emptyList(),
+            isSending = false,
+            error = null,
+        )
         is HomeMutation.NavigationStyleLoaded -> state.copy(navigationStyle = mutation.style)
         is HomeMutation.AppThemeLoaded -> state.copy(appTheme = mutation.theme)
         is HomeMutation.AppLanguageLoaded -> state.copy(appLanguage = mutation.language)

@@ -50,7 +50,7 @@
 
 Rust 侧位于同级工作区 `../rust/`（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo` 模块）。Android 侧已内置编译产物：
 
-- `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`、`data/src/main/jniLibs/x86_64/libagent_ffi.so`
+- `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`
 - `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（由 `uniffi-bindgen --library` 生成的 Kotlin 绑定）
 - `app/src/main/assets/*.svg`（聊天与预览使用的图标资产，运行时由 `SvgAssets.kt` 解析为 Compose `ImageVector`）
 
@@ -72,7 +72,7 @@ Rust 侧位于同级工作区 `../rust/`（crates：`agent-protocol`、`agent-tr
 在同级 `rust/` 工作区构建 Android 动态库并生成绑定：
 
 ```bash
-cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/data/src/main/jniLibs build -p agent-ffi --release
+cargo ndk -t arm64-v8a -P 26 -o ../android/data/src/main/jniLibs build -p agent-ffi --release
 cargo run -p uniffi-bindgen -- generate \
   --library ../android/data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
   --language kotlin --out-dir ../android/data/src/main/kotlin

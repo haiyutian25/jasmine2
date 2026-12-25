@@ -77,6 +77,8 @@ internal sealed interface HomeUiEvent {
     data class ChatInputChanged(val text: String) : HomeUiEvent
     data object SendMessage : HomeUiEvent
     data object CancelGeneration : HomeUiEvent
+    /** 清空当前对话，开启新会话。 */
+    data object NewConversation : HomeUiEvent
     data class AddAttachment(val name: String) : HomeUiEvent
     data class RemoveAttachment(val index: Int) : HomeUiEvent
     data class SaveConfig(val config: ChatProviderConfig) : HomeUiEvent
