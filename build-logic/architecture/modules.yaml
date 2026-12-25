@@ -1,0 +1,51 @@
+version: 1
+modules:
+  :app:
+    layer: App
+    main: [:feature:home, :domain, :data, :core:common, :core:designsystem, :core:ui, :core:logger, :core:network, :core:database, :core:datastore, :core:workmanager]
+    test: [:core:testing, :domain-testFixtures]
+    androidTest: [:domain-testFixtures]
+  :domain:
+    layer: Domain
+    main: [:core:common]
+    testFixtures: [:core:common]
+  :data:
+    layer: Data
+    main: [:domain, :core:common, :core:network, :core:database, :core:datastore, :core:workmanager, :core:logger]
+    testFixtures: [:domain, :core:common]
+    test: [:domain-testFixtures]
+  :feature:home:
+    layer: Feature
+    main: [:domain, :core:common, :core:designsystem, :core:ui, :core:logger]
+    test: [:domain-testFixtures, :core:testing]
+  :core:common:
+    layer: Core
+    main: []
+  :core:network:
+    layer: Core
+    main: [:core:common, :core:logger]
+  :core:database:
+    layer: Core
+    main: [:core:common, :core:logger]
+  :core:datastore:
+    layer: Core
+    main: [:core:common, :core:logger]
+  :core:designsystem:
+    layer: Core
+    main: []
+  :core:ui:
+    layer: Core
+    main: [:core:common, :core:designsystem]
+  :core:logger:
+    layer: Core
+    main: [:core:common]
+  :core:workmanager:
+    layer: Core
+    main: [:core:common, :core:logger]
+  :core:testing:
+    layer: CoreTest
+    main: [:core:common]
+  :docs-test:
+    layer: DocumentationTest
+    main: [:feature:home, :core:common, :core:ui]
+    test: [:core:testing]

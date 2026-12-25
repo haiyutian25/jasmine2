@@ -1,0 +1,92 @@
+# Jasmine · Android 模块化 Agent 聊天应用
+
+基于 Jetpack Compose 的多模块 Android 应用，聊天能力由仓库内的 Rust Agent 引擎通过 UniFFI 提供。模型回复以流式方式渲染：支持正文、思考过程（reasoning）、工具调用结果、复制与停止生成；模型供应商在设置页中配置，不写死在代码或装配产物里。
+
+- 远程仓库：<https://github.com/haiyutian25/jasmine2>
+
+## 功能概览
+
+- **聊天页**：参考聊天输入框演示重做——空态花朵与逐字标题、用户气泡、模型无气泡回复、思考过程（原子图标旋转/流光、完成后自动折叠并可展开）、工具调用结果、流式正文与脉冲打字点、复制按钮与底部提示、停止生成；底部圆角输入框支持附件标签、自动增高多行输入、圆形发送/停止按钮（生成中带旋转环）。
+- **附件面板**：点击输入框左侧 `+` 弹出 Material 3 原生 `ModalBottomSheet`，提供「照片 / 拍照 / 文件」三宫格，选择后生成可移除的附件标签（当前为标签模拟，未接系统选图/选文件）。
+- **模型配置**：设置 → 模型配置，可填写协议（`openai` / `anthropic` / `gemini`）、Base URL、模型名与 API Key；配置保存在本机 SharedPreferences，由数据层通过 UniFFI 传给 Rust 会话。
+- **悬浮交互**：右上角悬浮设置按钮、右下角可拖动悬浮导航（聊天 / 设置，支持圆形指示器与液体凸起两种样式）；设置页、主题、语言、导航样式、检查更新、关于页保持原样。
+- **模拟预览**：设置 → 模拟预览，可重播查看思考、普通工具、MCP、联网搜索、终端命令、diff 修改等交互卡片的模拟效果（卡片完成后自动折叠、点击展开/收起，无卡片边框与点击阴影）。
+- **应用更新**：检查更新与安装包下载指向本仓库（`haiyutian25/jasmine2`）的 GitHub Releases。
+
+## 技术基线
+
+| 项目 | 版本 |
+|---|---|
+| AGP | 9.5.3 |
+| Gradle | 9.9.3（Wrapper 内置 SHA-256 校验） |
+| Kotlin / KSP | 2.4.21 / 2.3.13 |
+| compileSdk / targetSdk / minSdk | 37（minor 2） / 37 / 26 |
+| JVM target | 17 |
+| Compose BOM | 2026.11.01 |
+| Hilt | 2.60.1 |
+| Room / WorkManager / DataStore | 2.8.5 / 2.12.0 / 1.3.0 |
+| JNA（UniFFI Kotlin 绑定依赖） | 5.14.0 |
+| Robolectric（仅测试） | 4.18.1（`@Config(sdk = [36])`） |
+| Rust Agent（工作区 `rust/`） | UniFFI 0.33、reqwest 0.12（rustls）、tokio、serde_json |
+
+## 模块
+
+```
+:app                 组合根、AppViewModel、AppNavigation、MainActivity、深链与启动动画
+:feature:home        聊天页（输入框/附件 BottomSheet/消息与思考/工具卡片）、设置（外观/语言/导航样式/模拟预览/模型配置/检查更新/关于）
+:domain              纯 Kotlin：聊天模型与 AgentChatRepository 接口、会话/偏好/更新等接口与 UseCase
+:data                仓库实现：AgentChatRepositoryImpl（UniFFI 调 Rust）、Room、DataStore、outbox、Worker、更新检查
+:core:common         AppResult / AppError / safeCall / asAppResult / 重订阅策略 / 限定符
+:core:network        OkHttp、令牌刷新 single-flight、网络监测
+:core:database       Room 构建辅助
+:core:datastore      DataStore 构建辅助
+:core:designsystem   主题、悬浮导航/悬浮按钮、粒子动画与基础组件
+:core:ui             UiText、PendingEffect 队列、HandlePendingEffects
+:core:logger         脱敏日志
+:core:workmanager    WorkManager / HiltWorkerFactory 装配
+:core:testing        MainDispatcherRule
+:docs-test           公开契约参考代码编译（ARCH-033）
+```
+
+Rust 侧位于同级工作区 `../rust/`（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo` 模块）。Android 侧已内置编译产物：
+
+- `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`、`data/src/main/jniLibs/x86_64/libagent_ffi.so`
+- `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（由 `uniffi-bindgen --library` 生成的 Kotlin 绑定）
+- `app/src/main/assets/*.svg`（聊天与预览使用的图标资产，运行时由 `SvgAssets.kt` 解析为 Compose `ImageVector`）
+
+## 构建与测试
+
+需要 JDK 21 与 Android SDK（platform 37）。若需重新交叉编译 Rust 库，还需 Android NDK、`cargo-ndk` 与对应 rust target。
+
+```bash
+./gradlew :app:assembleDebug          # 构建 debug APK（app/build/outputs/apk/debug/app-debug.apk）
+./gradlew test testDebugUnitTest      # 全部 JVM 单元 / 集成 / UI 断言测试
+./gradlew architectureCheck           # ARCH-001..033 + Detekt + 公开示例编译
+./gradlew publicApiCheck              # REV-014 公开 API 兼容快照
+./gradlew prCheck                     # PR 门禁
+./gradlew releaseCheck                # Release 门禁（含公开 API 与示例编译）
+```
+
+### 重新生成 Rust 与绑定
+
+在同级 `rust/` 工作区构建 Android 动态库并生成绑定：
+
+```bash
+cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../android/data/src/main/jniLibs build -p agent-ffi --release
+cargo run -p uniffi-bindgen -- generate \
+  --library ../android/data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
+  --language kotlin --out-dir ../android/data/src/main/kotlin
+```
+
+## 使用说明
+
+1. 启动后进入聊天页；首次使用请到 **设置 → 模型配置** 填写协议、Base URL、模型名与 API Key 并保存（例如 OpenAI 兼容端点）。
+2. 回到聊天页输入内容发送；回复会流式展示正文、可折叠的思考过程与工具调用卡片，可随时停止或复制结果。
+3. 输入框左侧 `+` 可选择附件标签；点击设置 → **模拟预览** 可查看搜索、终端、diff、思考、工具、MCP 等模拟卡片效果。
+4. 设置中其余页面（颜色模式、语言、导航样式、检查更新、关于）与悬浮导航/悬浮按钮保持原有交互。
+
+## 说明与边界
+
+- 附件目前是标签模拟，未接入系统照片/文件选择器；模拟预览页的联网搜索、终端、diff 为演示动画，实际会话只渲染 Rust Agent 返回的正文、思考与工具调用/结果。
+- 当前 Rust 工具调用协议对 OpenAI Chat Completions 支持最完整（含函数调用流式分片）；Claude / Gemini 协议为文本流式。
+- 架构规范见 `Android_现代化应用架构设计规范_修订版V3.md`；架构校验配置位于 `build-logic/architecture/` 与 `architecture/`。

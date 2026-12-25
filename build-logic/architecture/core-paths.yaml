@@ -1,0 +1,10 @@
+version: 1
+paths:
+  - {id: CP-AUTH-001, description: "公共登录凭证失败不触发全局登出", module: ":feature:auth", test: ":feature:auth:testDebugUnitTest", owner: auth, gate: PR}
+  - {id: CP-AUTH-002, description: "同令牌代次并发401共享刷新结果", module: ":core:network", test: ":core:network:testDebugUnitTest", owner: data, gate: PR}
+  - {id: CP-SESSION-001, description: "会话读取失败进入Unavailable并显式恢复", module: ":data", test: ":data:testDebugUnitTest", owner: data, gate: PR}
+  - {id: CP-HOME-001, description: "刷新并发与整页错误不变式", module: ":feature:home", test: ":feature:home:testDebugUnitTest", owner: home, gate: PR}
+  - {id: CP-EFFECT-001, description: "Effect合并、上限、生命周期与恢复", module: ":core:ui", test: ":core:ui:testDebugUnitTest", owner: ui, gate: PR}
+  - {id: CP-SYNC-001, description: "outbox幂等重试与Worker代次校验", module: ":data", test: ":data:testDebugUnitTest", owner: data, gate: PR}
+  - {id: CP-NAV-001, description: "受保护深链登录暂存与进程恢复", module: ":app", test: ":app:connectedDebugAndroidTest", owner: app, gate: Nightly}
+  - {id: CP-ACCOUNT-001, description: "账号A登出切换B且缓存outbox不串号", module: ":data", test: ":data:testDebugUnitTest", owner: data, gate: PR}

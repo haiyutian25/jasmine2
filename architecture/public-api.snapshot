@@ -1,0 +1,128 @@
+:app:src/main/kotlin/com/lhzkml/wuziqi/AppModule.kt: object AppModule
+:app:src/main/kotlin/com/lhzkml/wuziqi/JasmineApplication.kt: class JasmineApplication : Application(), Configuration.Provider
+:app:src/main/kotlin/com/lhzkml/wuziqi/MainActivity.kt: class MainActivity : AppCompatActivity()
+:core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: sealed interface AppResult<out T>
+:core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: enum class NetworkKind(val transient: Boolean)
+:core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: enum class AuthReason
+:core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: data class FieldViolation(val field: String, val code: String, val message: String? = null)
+:core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: sealed interface AppError
+:core:common:src/main/kotlin/com/jasmine/core/common/FlowResult.kt: class ResubscribePolicy( private val initialDelayMs: Long = 3_000, private val maxDelayMs: Long = 60_000, private val random: Random = Random.Default, val maxRetries: Int = 5, val shouldResubscribe: (AppError) -> Boolean = { it is AppError.Network && it.kind.transient }, )
+:core:common:src/main/kotlin/com/jasmine/core/common/Qualifiers.kt: annotation class IoDispatcher
+:core:common:src/main/kotlin/com/jasmine/core/common/Qualifiers.kt: annotation class DefaultDispatcher
+:core:common:src/main/kotlin/com/jasmine/core/common/Qualifiers.kt: annotation class MainDispatcher
+:core:common:src/main/kotlin/com/jasmine/core/common/Qualifiers.kt: annotation class ApplicationScope
+:core:database:src/main/kotlin/com/jasmine/core/database/DatabaseFactory.kt: object DatabaseFactory
+:core:datastore:src/main/kotlin/com/jasmine/core/datastore/PreferencesDataStoreFactory.kt: object PreferencesDataStoreFactory
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/Components.kt: fun LoadingContent(modifier: Modifier = Modifier)
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/Components.kt: fun MessageContent( title: String, message: String, modifier: Modifier = Modifier, actionLabel: String? = null, onAction: (() -> Unit)? = null, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/JasmineTheme.kt: fun JasmineTheme( darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/ThemeReveal.kt: fun interface ThemeReveal
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/ThemeReveal.kt: val LocalThemeReveal
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/ThemeReveal.kt: fun ThemeRevealHost( modifier: Modifier = Modifier, content: @Composable () -> Unit, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingActionItem.kt: data class FloatingActionItem( val id: String, val onClick: () -> Unit, val contentDescription: String? = null, val icon: ImageVector? = null, val customContent: (@Composable BoxScope.() -> Unit)? = null, val enabled: Boolean = true, val badge: FloatingActionBadge? = null, /** 覆盖默认图标颜色；null 时使用样式中的 contentColor。 */ val tint: Color? = null, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingActionItem.kt: data class FloatingActionBadge( val color: Color = Color(0xFFE5484D), val text: String? = null, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingTopBar.kt: fun FloatingTopBar( items: List<FloatingActionItem>, modifier: Modifier = Modifier, style: FloatingTopBarStyle = FloatingTopBarStyle(), state: FloatingTopBarState = rememberFloatingTopBarState(), content: (@Composable RowScope.() -> Unit)? = null, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingTopBarState.kt: class FloatingTopBarState(initiallyVisible: Boolean = true)
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingTopBarState.kt: fun rememberFloatingTopBarState(initiallyVisible: Boolean = true): FloatingTopBarState
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/FloatingTopBarStyle.kt: data class FloatingTopBarStyle( /** 悬浮容器背景色；支持透明度。 */ val containerColor: Color = Color.White.copy(alpha = 0.94f), /** 图标与默认内容颜色。 */ val contentColor: Color = Color(0xFF121212), /** 胶囊容器高度；单按钮时为圆形直径。 */ val containerHeight: Dp = 44.dp, /** 容器圆角；胶囊形态默认 50% 由组件内部处理。 */ val cornerRadius: Dp = 22.dp, /** 容器内边距，决定按钮与容器边缘的间距。 */ val containerPadding: PaddingValues = PaddingValues(5.dp), /** 单个操作按钮尺寸。 */ val buttonSize: Dp = 34.dp, /** 按钮间距。 */ val buttonSpacing: Dp = 4.dp, /** 图标尺寸。 */ val iconSize: Dp = 18.dp, /** 容器阴影，越小越贴近 ChatGPT 的轻量风格。 */ val elevation: Dp = 8.dp, /** 背景模糊半径；大于 0 时在容器下方渲染模糊层（Android 12+ 生效）。 */ val blurRadius: Dp = 0.dp, /** 距屏幕左右边缘的间距。 */ val horizontalMargin: Dp = 14.dp, /** 距安全区顶部的间距。 */ val topMargin: Dp = 6.dp, /** 是否自动应用状态栏/刘海安全区 Insets。 */ val safeAreaInsetPadding: Boolean = true, /** 显隐、按下缩放等动画时长与曲线。 */ val animationSpec: FiniteAnimationSpec<Float> = tween( durationMillis = 220, easing = FastOutSlowInEasing, ), /** 禁用态透明度。 */ val disabledAlpha: Float = 0.38f, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/FloatingNavState.kt: data class FloatingNavMetrics( val edgePx: Float = NO_LENGTH_PX, val startRisePx: Float = NO_LENGTH_PX, val maxInsetPx: Float = NO_LENGTH_PX, val maxRisePx: Float = NO_LENGTH_PX, val tapSlopPx: Float = NO_LENGTH_PX, val measured: Boolean = false, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/FloatingNavState.kt: data class FloatingNavState( val expanded: Boolean = false, val insetPx: Float = NO_LENGTH_PX, val risePx: Float = NO_LENGTH_PX, val moved: Boolean = false, val dragging: Boolean = false, val metrics: FloatingNavMetrics = FloatingNavMetrics(), )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/FloatingNavState.kt: sealed class FloatingNavAction
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/FloatingNavStyle.kt: enum class FloatingNavBarStyle
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/FloatingNavStyle.kt: data class FloatingNavStyle( /** 展开后的导航条样式。 */ val barStyle: FloatingNavBarStyle = FloatingNavBarStyle.SPRING, /** 导航条与折叠圆的背景色；`null` 时按主题明暗自动选择。 */ val barColor: Color? = null, /** 未选中图标与文字的颜色。 */ val contentColor: Color? = null, /** 选中态指示器／凸起的颜色。 */ val accentColor: Color? = null, /** 选中态图标与文字的颜色。 */ val onAccentColor: Color? = null, /** 折叠圆与胶囊的描边色。 */ val outlineColor: Color? = null, /** 折叠时圆的直径。 */ val collapsedSize: Dp = 54.dp, /** 折叠圆的图标尺寸。 */ val collapsedIconSize: Dp = 20.dp, /** 折叠圆的文字尺寸。 */ val collapsedLabelSize: TextUnit = 10.sp, /** 距屏幕左右／底部边缘的安全间距。 */ val edgeMargin: Dp = 16.dp, /** 未移动时距底边的高度，正好落在单手握持的拇指区。 */ val startRise: Dp = 225.dp, /** 最多能拖到多高，用来避让顶部悬浮栏。 */ val topLimit: Dp = 110.dp, /** 静置透明度：压在页面上时不挡住内容。 */ val restingAlpha: Float = 0.55f, /** 按住或拖动时的透明度。 */ val pressedAlpha: Float = 1f, /** 手指位移小于该值且没有移动过，才算一次点击而不是拖拽。 */ val tapSlop: Dp = 8.dp, /** 展开动画时长。 */ val expandMillis: Int = 220, /** 收起动画时长。 */ val foldMillis: Int = 180, /** 折叠圆淡入时长。 */ val buttonMillis: Int = 240, /** 透明度变化时长。 */ val alphaMillis: Int = 160, /** 是否自动避让系统导航栏 / 手势条 Insets。 */ val applyNavigationBarInsets: Boolean = true, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/NavIcon.kt: class NavIcon(val strokes: List<Path>)
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/NavIcons.kt: object NavIcons
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/floating/nav/TracingNavIcon.kt: fun TracingNavIcon( icon: NavIcon, tint: Color, selected: Boolean, pressed: Boolean, modifier: Modifier = Modifier, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/particle/ParticleLaunchReel.kt: fun ParticleLaunchReel( onFinished: () -> Unit, modifier: Modifier = Modifier, )
+:core:designsystem:src/main/kotlin/com/jasmine/core/designsystem/particle/ParticleReel.kt: fun ParticleReel( modifier: Modifier = Modifier, restartOnTap: Boolean = true, )
+:core:logger:src/main/kotlin/com/jasmine/core/logger/AndroidLogger.kt: class AndroidLogger @Inject constructor() : Logger
+:core:logger:src/main/kotlin/com/jasmine/core/logger/Logger.kt: interface Logger
+:core:network:src/main/kotlin/com/jasmine/core/network/NetworkMonitor.kt: class NetworkMonitor @Inject constructor( @ApplicationContext context: Context, )
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/AuthInterceptor.kt: class AuthInterceptor @Inject constructor( private val tokenProvider: TokenProvider, ) : Interceptor
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenAuthenticator.kt: class TokenAuthenticator @Inject constructor( private val tokenProvider: TokenProvider, private val refreshCoordinator: TokenRefreshCoordinator, ) : Authenticator
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: annotation class PublicClient
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: annotation class AuthenticatedClient
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: annotation class RefreshClient
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: data class TokenSnapshot(val value: String, val generation: Long)
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: interface TokenProvider
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: sealed interface TokenRefreshResult
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenContracts.kt: interface TokenRefreshHandler
+:core:network:src/main/kotlin/com/jasmine/core/network/auth/TokenRefreshCoordinator.kt: class TokenRefreshCoordinator @Inject constructor( private val handlerProvider: Provider<TokenRefreshHandler>, private val tokenProvider: TokenProvider, @ApplicationScope private val applicationScope: CoroutineScope, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, )
+:core:network:src/main/kotlin/com/jasmine/core/network/di/NetworkModule.kt: object NetworkModule
+:core:testing:src/main/kotlin/com/jasmine/core/testing/MainDispatcherRule.kt: class MainDispatcherRule( val dispatcher: TestDispatcher = StandardTestDispatcher(), ) : TestWatcher()
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: const val MAX_PENDING_EFFECTS: Int
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: const val MAX_BLOCKED_ACTIONS: Int
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: enum class EffectKind
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: data class PendingEffect<out E : Any>( val id: Long, val key: String, val kind: EffectKind, val effect: E, )
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: enum class EnqueueOutcome
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: data class EnqueueDecision<out E : Any>( val effects: List<PendingEffect<E>>, val blockedActions: List<PendingEffect<E>>, val outcome: EnqueueOutcome, )
+:core:ui:src/main/kotlin/com/jasmine/core/ui/PendingEffect.kt: enum class EffectHandleFailure
+:core:ui:src/main/kotlin/com/jasmine/core/ui/UiText.kt: sealed interface UiText
+:core:ui:src/main/kotlin/com/jasmine/core/ui/UiText.kt: fun UiText.asString(context: Context): String
+:core:ui:src/main/kotlin/com/jasmine/core/ui/UiText.kt: fun AppError.toGeneralUiText(): UiText?
+:core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/SyncConstraints.kt: fun connectedConstraints(): Constraints
+:core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerConfiguration.kt: fun workManagerConfiguration(workerFactory: HiltWorkerFactory): Configuration
+:core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerModule.kt: object WorkManagerModule
+:data:src/main/kotlin/com/jasmine/data/di/DataNetworkModule.kt: object DataNetworkModule
+:data:src/main/kotlin/com/jasmine/data/di/DataStoreModule.kt: object DataStoreModule
+:data:src/main/kotlin/com/jasmine/data/di/DatabaseModule.kt: object DatabaseModule
+:data:src/main/kotlin/com/jasmine/data/di/UpdateEndpointsModule.kt: object UpdateEndpointsModule
+:data:src/main/kotlin/com/jasmine/data/engine/RapfiEngine.kt: class RapfiEngine @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val logger: Logger, ) : GomokuEngine
+:data:src/main/kotlin/com/jasmine/data/local/FavoriteOutboxEntity.kt: data class FavoriteOutboxEntity( @androidx.room.PrimaryKey val idempotencyKey: String, val accountId: String, val generation: Long, val itemId: Long, val favorite: Boolean, )
+:data:src/main/kotlin/com/jasmine/data/local/ItemDao.kt: interface ItemDao
+:data:src/main/kotlin/com/jasmine/data/local/ItemEntity.kt: data class ItemEntity( val accountId: String, val id: Long, val title: String, val body: String, val isFavorite: Boolean, )
+:data:src/main/kotlin/com/jasmine/data/local/LocalErrorMapper.kt: class LocalErrorMapper @Inject constructor( private val logger: Logger, )
+:data:src/main/kotlin/com/jasmine/data/local/OutboxDao.kt: interface OutboxDao
+:data:src/main/kotlin/com/jasmine/data/remote/ApkDownloader.kt: class ApkDownloader( private val client: OkHttpClient, private val directory: File, private val errorMapper: (Exception) -> AppError, )
+:data:src/main/kotlin/com/jasmine/data/remote/ApkDownloader.kt: object UpdateFiles
+:data:src/main/kotlin/com/jasmine/data/remote/DemoAuthDataSource.kt: data class AuthDto(val accountId: String, val token: String)
+:data:src/main/kotlin/com/jasmine/data/remote/DemoAuthDataSource.kt: class DemoAuthDataSource @Inject constructor( private val errorMapper: RemoteErrorMapper, )
+:data:src/main/kotlin/com/jasmine/data/remote/DemoTokenRefreshHandler.kt: class DemoTokenRefreshHandler @Inject constructor( @RefreshClient private val refreshClient: OkHttpClient, @ItemBaseUrl private val baseUrl: String, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val remoteErrorMapper: RemoteErrorMapper, private val sessionRepository: SessionRepositoryImpl, ) : TokenRefreshHandler
+:data:src/main/kotlin/com/jasmine/data/remote/GitHubReleaseApi.kt: data class RemoteRelease( val tagName: String, val title: String, val notes: String, val pageUrl: String, val apkUrl: String? = null, val apkSizeBytes: Long? = null, val apkSha256: String? = null, val publishedAt: String = "", )
+:data:src/main/kotlin/com/jasmine/data/remote/GitHubReleaseApi.kt: data class GitHubReleaseEndpoints( val apiUrl: String = "https://api.github.com/repos/haiyutian25/jasmine2/releases/latest", val feedUrl: String = "https://github.com/haiyutian25/jasmine2/releases.atom", /** 仓库地址：配额耗尽时用它按固定资产名拼出安装包地址。 */ val repoUrl: String = "https://github.com/haiyutian25/jasmine2", /** 发布产物的命名前缀，资产名是 `<前缀><tag>.apk`，与发布工作流一致。 */ val apkAssetPrefix: String = "Jasmine-arm64-", )
+:data:src/main/kotlin/com/jasmine/data/remote/GitHubReleaseApi.kt: interface GitHubReleaseApi
+:data:src/main/kotlin/com/jasmine/data/remote/GitHubReleaseApi.kt: data class RemoteApk( val url: String, val sizeBytes: Long?, val sha256: String?, )
+:data:src/main/kotlin/com/jasmine/data/remote/GitHubReleaseApi.kt: class GitHubReleaseApiImpl @Inject constructor( @PublicClient private val client: OkHttpClient, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val endpoints: GitHubReleaseEndpoints, private val json: Json, private val errorMapper: RemoteErrorMapper, ) : GitHubReleaseApi
+:data:src/main/kotlin/com/jasmine/data/remote/ItemApi.kt: annotation class ItemBaseUrl
+:data:src/main/kotlin/com/jasmine/data/remote/ItemApi.kt: interface ItemApi
+:data:src/main/kotlin/com/jasmine/data/remote/ItemApi.kt: class JsonPlaceholderItemApi @Inject constructor( @PublicClient private val publicClient: OkHttpClient, @AuthenticatedClient private val authenticatedClient: OkHttpClient, @ItemBaseUrl private val baseUrl: String, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val json: Json, private val errorMapper: RemoteErrorMapper, ) : ItemApi
+:data:src/main/kotlin/com/jasmine/data/remote/ItemDto.kt: data class ItemDto( val id: Long, val title: String, val body: String, @SerialName("userId") val userId: Long, )
+:data:src/main/kotlin/com/jasmine/data/remote/ItemDto.kt: data class FavoriteRequest(val favorite: Boolean)
+:data:src/main/kotlin/com/jasmine/data/remote/RemoteErrorMapper.kt: class HttpStatusException(val statusCode: Int, val businessCode: String? = null) : IOException("HTTP $statusCode")
+:data:src/main/kotlin/com/jasmine/data/remote/RemoteErrorMapper.kt: class RemoteErrorMapper @Inject constructor( private val logger: Logger, )
+:data:src/main/kotlin/com/jasmine/data/repository/AccountCleanup.kt: class AccountCleanup @Inject constructor( private val workManager: WorkManager, private val itemDao: ItemDao, private val outboxDao: OutboxDao, private val localErrorMapper: LocalErrorMapper, )
+:data:src/main/kotlin/com/jasmine/data/repository/AppLanguageRepositoryImpl.kt: class AppLanguageRepositoryImpl @Inject constructor() : AppLanguageRepository
+:data:src/main/kotlin/com/jasmine/data/repository/AppUpdateRepositoryImpl.kt: class AppUpdateRepositoryImpl @Inject constructor( @param:ApplicationContext private val context: Context, private val releaseApi: GitHubReleaseApi, @PublicClient private val client: OkHttpClient, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, ) : AppUpdateRepository
+:data:src/main/kotlin/com/jasmine/data/repository/ItemRepositoryImpl.kt: class ItemRepositoryImpl @Inject constructor( private val itemApi: ItemApi, private val itemDao: ItemDao, private val outboxDao: OutboxDao, private val sessionRepository: SessionRepository, private val localErrorMapper: LocalErrorMapper, ) : ItemRepository
+:data:src/main/kotlin/com/jasmine/data/repository/SessionRepositoryImpl.kt: class SessionRepositoryImpl @Inject constructor( private val dataStore: DataStore<Preferences>, private val authDataSource: DemoAuthDataSource, private val accountCleanup: AccountCleanup, private val localErrorMapper: LocalErrorMapper, @ApplicationScope applicationScope: CoroutineScope, ) : SessionRepository, TokenProvider
+:data:src/main/kotlin/com/jasmine/data/repository/UiPreferencesRepositoryImpl.kt: class UiPreferencesRepositoryImpl @Inject constructor( private val dataStore: DataStore<Preferences>, @ApplicationScope scope: CoroutineScope, private val localErrorMapper: LocalErrorMapper, private val logger: Logger, ) : UiPreferencesRepository
+:data:src/main/kotlin/com/jasmine/data/repository/WorkManagerSyncScheduler.kt: class WorkManagerSyncScheduler @Inject constructor( private val workManager: WorkManager, private val sessionRepository: SessionRepository, private val localErrorMapper: LocalErrorMapper, ) : SyncScheduler
+:data:src/main/kotlin/com/jasmine/data/worker/SyncFavoritesWorker.kt: class SyncFavoritesWorker @AssistedInject constructor( @Assisted context: Context, @Assisted parameters: WorkerParameters, private val syncPendingItems: SyncPendingItemsUseCase, private val sessionRepository: SessionRepository, private val logger: Logger, ) : CoroutineWorker(context, parameters)
+:domain:src/main/kotlin/com/jasmine/domain/model/AppLanguage.kt: enum class AppLanguage(val languageTag: String)
+:domain:src/main/kotlin/com/jasmine/domain/model/AppTheme.kt: enum class AppTheme
+:domain:src/main/kotlin/com/jasmine/domain/model/AppUpdateInfo.kt: data class AppUpdateInfo( val currentVersion: String, val latestVersion: String, val releaseTitle: String, val releaseNotes: String, val releaseUrl: String, val apkUrl: String? = null, val apkSizeBytes: Long? = null, val apkSha256: String? = null, val publishedAt: String = "", )
+:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: enum class AiLevel
+:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: data class EngineStone( val x: Int, val y: Int, val black: Boolean, )
+:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: data class EngineMove( val x: Int, val y: Int, val winRate: Double? = null, )
+:domain:src/main/kotlin/com/jasmine/domain/model/Item.kt: data class Item( val id: Long, val title: String, val body: String, val isFavorite: Boolean, )
+:domain:src/main/kotlin/com/jasmine/domain/model/NavigationStyle.kt: enum class NavigationStyle
+:domain:src/main/kotlin/com/jasmine/domain/model/SessionState.kt: sealed interface SessionState
+:domain:src/main/kotlin/com/jasmine/domain/repository/AppLanguageRepository.kt: interface AppLanguageRepository
+:domain:src/main/kotlin/com/jasmine/domain/repository/AppUpdateRepository.kt: interface AppUpdateRepository
+:domain:src/main/kotlin/com/jasmine/domain/repository/GomokuEngine.kt: interface GomokuEngine
+:domain:src/main/kotlin/com/jasmine/domain/repository/ItemRepository.kt: interface ItemRepository
+:domain:src/main/kotlin/com/jasmine/domain/repository/SessionRepository.kt: interface SessionRepository
+:domain:src/main/kotlin/com/jasmine/domain/repository/SyncScheduler.kt: interface SyncScheduler
+:domain:src/main/kotlin/com/jasmine/domain/repository/UiPreferencesRepository.kt: interface UiPreferencesRepository
+:domain:src/main/kotlin/com/jasmine/domain/usecase/CheckForUpdateUseCase.kt: class CheckForUpdateUseCase @Inject constructor( private val repository: AppUpdateRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/LoginUseCase.kt: class LoginUseCase @Inject constructor( private val sessionRepository: SessionRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/LogoutUseCase.kt: class LogoutUseCase @Inject constructor( private val sessionRepository: SessionRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/ObserveItemsUseCase.kt: class ObserveItemsUseCase @Inject constructor( private val repository: ItemRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/RefreshItemsUseCase.kt: class RefreshItemsUseCase @Inject constructor( private val repository: ItemRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/RequestAiMoveUseCase.kt: class RequestAiMoveUseCase @Inject constructor( private val engine: GomokuEngine, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/ResolveAccountUseCase.kt: class ResolveAccountUseCase @Inject constructor( private val sessionRepository: SessionRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/SyncPendingItemsUseCase.kt: class SyncPendingItemsUseCase @Inject constructor( private val repository: ItemRepository, )
+:domain:src/main/kotlin/com/jasmine/domain/usecase/ToggleFavoriteUseCase.kt: class ToggleFavoriteUseCase @Inject constructor( private val repository: ItemRepository, private val syncScheduler: SyncScheduler, )
+:feature:home:src/main/kotlin/com/jasmine/feature/home/HomeDeepLinks.kt: object HomeDeepLinks
+:feature:home:src/main/kotlin/com/jasmine/feature/home/HomeNavigation.kt: data object HomeRoute
+:feature:home:src/main/kotlin/com/jasmine/feature/home/HomeNavigation.kt: fun NavGraphBuilder.homeGraph()

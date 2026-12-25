@@ -1,0 +1,70 @@
+package com.jasmine.feature.home
+
+import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.ChatRole
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HomeReducerTest {
+    @Test
+    fun sendAppendsUserAndStreamingAssistantMessages() {
+        val state = HomeReducer.reduce(
+            HomeUiState(input = "你好"),
+            HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "你好"),
+        )
+        assertEquals("", state.input)
+        assertTrue(state.isSending)
+        assertEquals(2, state.messages.size)
+        assertEquals(ChatRole.USER, state.messages[0].role)
+        assertEquals("你好", state.messages[0].content)
+        assertEquals(ChatRole.ASSISTANT, state.messages[1].role)
+        assertTrue(state.messages[1].isStreaming)
+    }
+
+    @Test
+    fun deltasAccumulateSeparatelyAndCompletionClearsSending() {
+        var state = HomeReducer.reduce(
+            HomeUiState(),
+            HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "hi"),
+        )
+        state = HomeReducer.reduce(state, HomeMutation.ChatDeltaReceived(2, ChatDeltaKind.REASONING, "思考"))
+        state = HomeReducer.reduce(state, HomeMutation.ChatDeltaReceived(2, ChatDeltaKind.TEXT, "回答"))
+        state = HomeReducer.reduce(state, HomeMutation.ChatCompleted(2))
+        val assistant = state.messages.last()
+        assertEquals("思考", assistant.reasoning)
+        assertEquals("回答", assistant.content)
+        assertFalse(assistant.isStreaming)
+        assertFalse(state.isSending)
+    }
+
+    @Test
+    fun attachmentsAndToolCardsFollowEvents() {
+        var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatAttachmentAdded("照片"))
+        assertEquals(listOf("照片"), state.attachments)
+        state = HomeReducer.reduce(
+            state,
+            HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "你好"),
+        )
+        assertTrue(state.attachments.isEmpty())
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "echo", "{}"))
+        assertEquals(1, state.messages.last().toolCards.size)
+        assertTrue(state.messages.last().toolCards.last().isRunning)
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "echo", "ok", false, false))
+        assertEquals("工具 · echo", state.messages.last().toolCards.last().title)
+        assertFalse(state.messages.last().toolCards.last().isRunning)
+    }
+
+    @Test
+    fun configSavedAndSettingsFollowUserIntent() {
+        val saved = HomeReducer.reduce(
+            HomeUiState(),
+            HomeMutation.ConfigSaved(ChatProviderConfig("anthropic", "https://x", "m", "k")),
+        )
+        assertEquals("anthropic", saved.config.protocol)
+        assertTrue(HomeReducer.reduce(HomeUiState(), HomeMutation.SettingsOpened).isSettingsOpen)
+        assertFalse(HomeReducer.reduce(HomeUiState(isSettingsOpen = true), HomeMutation.SettingsDismissed).isSettingsOpen)
+    }
+}

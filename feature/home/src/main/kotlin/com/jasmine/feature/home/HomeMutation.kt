@@ -1,0 +1,50 @@
+package com.jasmine.feature.home
+
+import com.jasmine.core.common.AppError
+import com.jasmine.domain.model.AppLanguage
+import com.jasmine.domain.model.AppTheme
+import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.NavigationStyle
+
+internal sealed interface HomeMutation {
+    data class ConfigLoaded(val config: ChatProviderConfig) : HomeMutation
+    data class ConfigSaved(val config: ChatProviderConfig) : HomeMutation
+    data class ChatInputChanged(val text: String) : HomeMutation
+    data class ChatAttachmentAdded(val name: String) : HomeMutation
+    data class ChatAttachmentRemoved(val index: Int) : HomeMutation
+    data class ChatSendStarted(val userId: Long, val assistantId: Long, val text: String) : HomeMutation
+    data class ChatDeltaReceived(val id: Long, val kind: ChatDeltaKind, val text: String) : HomeMutation
+    data class ChatReasoningFinished(val id: Long, val seconds: Int) : HomeMutation
+    data class ChatToolStarted(val id: Long, val name: String, val arguments: String) : HomeMutation
+    data class ChatToolFinished(
+        val id: Long,
+        val name: String,
+        val output: String,
+        val truncated: Boolean,
+        val isError: Boolean,
+    ) : HomeMutation
+    data class ChatFailed(val id: Long, val message: String) : HomeMutation
+    data class ChatCompleted(val id: Long) : HomeMutation
+    data class ChatCancelled(val id: Long) : HomeMutation
+    data class NavigationStyleLoaded(val style: NavigationStyle) : HomeMutation
+    data class AppThemeLoaded(val theme: AppTheme) : HomeMutation
+    data class AppLanguageLoaded(val language: AppLanguage) : HomeMutation
+    data object UpdateCheckStarted : HomeMutation
+    data class UpdateCheckSucceeded(val info: AppUpdateInfo) : HomeMutation
+    data class UpdateCheckFailed(val error: AppError) : HomeMutation
+    data object UpdateDownloadStarted : HomeMutation
+    data class UpdateDownloadProgress(
+        val downloadedBytes: Long,
+        val totalBytes: Long?,
+    ) : HomeMutation
+    data class UpdateDownloadSucceeded(val path: String) : HomeMutation
+    data class UpdateDownloadFailed(val error: AppError) : HomeMutation
+    data object UpdateDownloadCancelled : HomeMutation
+    data object SettingsOpened : HomeMutation
+    data object SettingsDismissed : HomeMutation
+    data object ErrorCleared : HomeMutation
+    data class EffectConsumed(val id: Long) : HomeMutation
+    data object BlockedActionsRecovered : HomeMutation
+}

@@ -1,0 +1,19 @@
+style:
+  active: true
+  ForbiddenImport:
+    active: true
+    imports:
+      - 'kotlinx.coroutines.GlobalScope'
+      - 'androidx.compose.material.MaterialTheme'
+exceptions:
+  active: true
+  SwallowedException:
+    active: true
+    excludes:
+      - '**/HandlePendingEffects.kt'
+    ignoredExceptionTypes:
+      - '.*CancellationException'
+coroutines:
+  active: true
+  GlobalCoroutineUsage:
+    active: true

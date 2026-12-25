@@ -1,0 +1,7 @@
+<resources>
+    <string name="error_network">网络暂时不可用，请稍后重试</string>
+    <string name="error_authentication">登录状态已失效，请重新登录</string>
+    <string name="error_permission">当前账号没有执行此操作的权限</string>
+    <string name="error_database">本地数据暂时不可用</string>
+    <string name="error_unknown">发生未知错误，请稍后重试</string>
+</resources>

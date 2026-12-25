@@ -1,0 +1,332 @@
+package com.jasmine.feature.home
+
+import android.os.SystemClock
+import androidx.annotation.MainThread
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.jasmine.core.common.AppError
+import com.jasmine.core.common.AppResult
+import com.jasmine.core.logger.Logger
+import com.jasmine.core.ui.EffectKind
+import com.jasmine.core.ui.EnqueueOutcome
+import com.jasmine.core.ui.PendingEffect
+import com.jasmine.core.ui.decideEffectEnqueue
+import com.jasmine.domain.model.AppLanguage
+import com.jasmine.domain.model.AppTheme
+import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.ChatStreamEvent
+import com.jasmine.domain.model.ChatTurn
+import com.jasmine.domain.model.NavigationStyle
+import com.jasmine.domain.repository.AgentChatRepository
+import com.jasmine.domain.repository.AppLanguageRepository
+import com.jasmine.domain.repository.UiPreferencesRepository
+import com.jasmine.domain.usecase.CheckForUpdateUseCase
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+
+@HiltViewModel
+internal class HomeViewModel @Inject constructor(
+    private val uiPreferencesRepository: UiPreferencesRepository,
+    private val appLanguageRepository: AppLanguageRepository,
+    private val checkForUpdateUseCase: CheckForUpdateUseCase,
+    private val agentChatRepository: AgentChatRepository,
+    private val logger: Logger,
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(
+        HomeUiState(
+            currentVersion = checkForUpdateUseCase.currentVersionName(),
+        ),
+    )
+    val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
+
+    private val effectIds = AtomicLong()
+    private val messageIds = AtomicLong()
+    private var updateJob: Job? = null
+    private var downloadJob: Job? = null
+    private var chatJob: Job? = null
+    private var activeAssistantId: Long? = null
+    private var reasoningMessageId: Long? = null
+    private var reasoningStartedAt: Long? = null
+
+    /** 待安装的 APK 路径；界面取走并拉起安装器后置空。 */
+    val pendingInstall = MutableStateFlow<String?>(null)
+
+    init {
+        // 上次留下的安装包在这里清掉：安装器读完就不会再用它了，留着只会一直占空间。
+        checkForUpdateUseCase.clearDownloadedApks()
+        dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
+        // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
+        dispatch(HomeMutation.AppLanguageLoaded(appLanguageRepository.current()))
+        viewModelScope.launch {
+            uiPreferencesRepository.navigationStyle.collect { style ->
+                dispatch(HomeMutation.NavigationStyleLoaded(style))
+            }
+        }
+        viewModelScope.launch {
+            uiPreferencesRepository.appTheme.collect { theme ->
+                dispatch(HomeMutation.AppThemeLoaded(theme))
+            }
+        }
+    }
+
+    @MainThread
+    fun onEvent(event: HomeUiEvent) {
+        when (event) {
+            is HomeUiEvent.ChatInputChanged -> dispatch(HomeMutation.ChatInputChanged(event.text))
+            HomeUiEvent.SendMessage -> sendMessage()
+            HomeUiEvent.CancelGeneration -> cancelGeneration()
+            is HomeUiEvent.AddAttachment -> dispatch(HomeMutation.ChatAttachmentAdded(event.name))
+            is HomeUiEvent.RemoveAttachment -> dispatch(HomeMutation.ChatAttachmentRemoved(event.index))
+            is HomeUiEvent.SaveConfig -> {
+                agentChatRepository.saveConfig(event.config)
+                dispatch(HomeMutation.ConfigSaved(event.config))
+            }
+            HomeUiEvent.OpenSettings -> dispatch(HomeMutation.SettingsOpened)
+            HomeUiEvent.DismissSettings -> dispatch(HomeMutation.SettingsDismissed)
+            is HomeUiEvent.SetNavigationStyle -> saveNavigationStyle(event.style)
+            is HomeUiEvent.SetAppTheme -> saveAppTheme(event.theme)
+            is HomeUiEvent.SetAppLanguage -> saveAppLanguage(event.language)
+            HomeUiEvent.CheckForUpdate -> checkForUpdate()
+            HomeUiEvent.DownloadUpdate -> downloadUpdate()
+            HomeUiEvent.CancelUpdateDownload -> cancelDownload()
+            is HomeUiEvent.InstallUpdate -> installUpdate(event.path)
+            HomeUiEvent.DismissError -> dispatch(HomeMutation.ErrorCleared)
+            HomeUiEvent.RecoverBlockedActions -> dispatch(HomeMutation.BlockedActionsRecovered)
+            is HomeUiEvent.EffectHandleFailed -> logger.warn(
+                "Effect handling failed: id=${event.id}, kind=${event.failure}",
+            )
+            is HomeUiEvent.EffectConsumed -> dispatch(HomeMutation.EffectConsumed(event.id))
+        }
+    }
+
+    /** 发送当前输入（含附件标签）：调用 Rust Agent 的流式会话，增量、思考与工具卡片实时写入助手消息。 */
+    private fun sendMessage() {
+        val state = uiState.value
+        val text = state.input.trim()
+        val attachments = state.attachments
+        if ((text.isEmpty() && attachments.isEmpty()) || state.isSending) return
+        val config = state.config
+        if (config.baseUrl.isBlank() || config.model.isBlank() || config.apiKey.isBlank()) {
+            enqueueEffect(
+                key = "home.chat.configMissing",
+                effect = HomeUiEffect.ShowMessage(
+                    com.jasmine.core.ui.UiText.RawString("请先在设置 → 模型配置中填写模型信息"),
+                ),
+            )
+            return
+        }
+        val files = attachments.joinToString(" ") { "[$it]" }
+        val fullMessage = listOf(files, text).filter { it.isNotBlank() }.joinToString("\n")
+        val history = state.messages
+            .filter { it.role == ChatRole.USER || (it.content.isNotBlank() && it.error == null) }
+            .map { ChatTurn(it.role, it.content) }
+        val userId = messageIds.getAndIncrement()
+        val assistantId = messageIds.getAndIncrement()
+        dispatch(HomeMutation.ChatSendStarted(userId, assistantId, fullMessage))
+        activeAssistantId = assistantId
+        reasoningMessageId = null
+        reasoningStartedAt = null
+        chatJob = viewModelScope.launch {
+            try {
+                agentChatRepository.stream(history, fullMessage, config).collect { event ->
+                    when (event) {
+                        is ChatStreamEvent.Delta -> {
+                            if (event.kind == ChatDeltaKind.REASONING) {
+                                if (reasoningMessageId != assistantId) {
+                                    reasoningMessageId = assistantId
+                                    reasoningStartedAt = SystemClock.elapsedRealtime()
+                                }
+                            } else {
+                                finishReasoning(assistantId)
+                            }
+                            dispatch(HomeMutation.ChatDeltaReceived(assistantId, event.kind, event.text))
+                        }
+                        is ChatStreamEvent.ToolCall -> {
+                            finishReasoning(assistantId)
+                            dispatch(HomeMutation.ChatToolStarted(assistantId, event.name, event.arguments))
+                        }
+                        is ChatStreamEvent.ToolResult -> dispatch(
+                            HomeMutation.ChatToolFinished(
+                                assistantId,
+                                event.name,
+                                event.output,
+                                event.truncated,
+                                event.isError,
+                            ),
+                        )
+                        is ChatStreamEvent.Failed -> {
+                            finishReasoning(assistantId)
+                            dispatch(HomeMutation.ChatFailed(assistantId, event.message))
+                        }
+                        ChatStreamEvent.Completed -> {
+                            finishReasoning(assistantId)
+                            dispatch(HomeMutation.ChatCompleted(assistantId))
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                logger.error("Chat stream failed", error)
+                dispatch(HomeMutation.ChatFailed(assistantId, error.message ?: "对话失败"))
+            } finally {
+                if (activeAssistantId == assistantId) activeAssistantId = null
+            }
+        }
+    }
+
+    /** 思考结束（开始正文、工具调用或流结束）时记录耗时秒数。 */
+    private fun finishReasoning(assistantId: Long) {
+        if (reasoningMessageId != assistantId) return
+        val started = reasoningStartedAt ?: SystemClock.elapsedRealtime()
+        val seconds = (((SystemClock.elapsedRealtime() - started) / 1000L).toInt()).coerceAtLeast(1)
+        reasoningMessageId = null
+        reasoningStartedAt = null
+        dispatch(HomeMutation.ChatReasoningFinished(assistantId, seconds))
+    }
+
+    private fun cancelGeneration() {
+        if (!uiState.value.isSending) return
+        agentChatRepository.cancel()
+        chatJob?.cancel()
+        chatJob = null
+        activeAssistantId?.let { id ->
+            dispatch(HomeMutation.ChatReasoningFinished(id, 1))
+            dispatch(HomeMutation.ChatCancelled(id))
+        }
+        activeAssistantId = null
+        reasoningMessageId = null
+        reasoningStartedAt = null
+    }
+
+    /**
+     * 语言写进系统后 AppCompat 会重建 Activity；重建前先把选择写进状态，
+     * 避免重建期间设置页短暂显示旧选项。
+     */
+    private fun saveAppLanguage(language: AppLanguage) {
+        dispatch(HomeMutation.AppLanguageLoaded(language))
+        appLanguageRepository.set(language)
+    }
+
+    /** 主题同样由仓库 Flow 回灌：写入成功后应用根结点会整体换肤。 */
+    private fun saveAppTheme(theme: AppTheme) {
+        viewModelScope.launch {
+            when (val result = uiPreferencesRepository.saveAppTheme(theme)) {
+                is AppResult.Success -> Unit
+                is AppResult.Failure -> enqueueEffect(
+                    key = "home.appTheme.failure",
+                    effect = HomeUiEffect.ShowMessage(result.error.toHomeUiText()),
+                )
+            }
+        }
+    }
+
+    /**
+     * 样式由仓库的 Flow 回灌到 state，所以这里不本地改状态：写入成功后会自然刷新，
+     * 写入失败时界面保持旧样式并提示。
+     */
+    private fun saveNavigationStyle(style: NavigationStyle) {
+        viewModelScope.launch {
+            when (val result = uiPreferencesRepository.saveNavigationStyle(style)) {
+                is AppResult.Success -> Unit
+                is AppResult.Failure -> enqueueEffect(
+                    key = "home.navigationStyle.failure",
+                    effect = HomeUiEffect.ShowMessage(result.error.toHomeUiText()),
+                )
+            }
+        }
+    }
+
+    /** 查一次更新：结果分「已是最新」「有新版本」「失败」三档，失败留在页面上可重试。 */
+    private fun checkForUpdate() {
+        if (updateJob?.isActive == true) return
+        checkForUpdateUseCase.clearDownloadedApks()
+        dispatch(HomeMutation.UpdateCheckStarted)
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            when (val result = checkForUpdateUseCase()) {
+                is AppResult.Success -> dispatch(HomeMutation.UpdateCheckSucceeded(result.data))
+                is AppResult.Failure -> dispatch(HomeMutation.UpdateCheckFailed(result.error))
+            }
+        }
+        updateJob = job
+        job.start()
+    }
+
+    /** 下载新版本的安装包；进度直接写进状态，界面按百分比画进度条。 */
+    private fun downloadUpdate() {
+        if (downloadJob?.isActive == true) return
+        val info = (uiState.value.updateCheck as? UpdateCheckUi.Available)?.info ?: return
+        dispatch(HomeMutation.UpdateDownloadStarted)
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = checkForUpdateUseCase.download(info) { downloaded, total ->
+                    dispatch(HomeMutation.UpdateDownloadProgress(downloaded, total))
+                }
+                when (result) {
+                    is AppResult.Success -> dispatch(HomeMutation.UpdateDownloadSucceeded(result.data))
+                    is AppResult.Failure -> dispatch(HomeMutation.UpdateDownloadFailed(result.error))
+                }
+            } catch (cancelled: CancellationException) {
+                dispatch(HomeMutation.UpdateDownloadCancelled)
+                throw cancelled
+            }
+        }
+        downloadJob = job
+        job.start()
+    }
+
+    private fun cancelDownload() {
+        downloadJob?.cancel()
+        downloadJob = null
+    }
+
+    private fun installUpdate(path: String) {
+        pendingInstall.value = path
+    }
+
+    fun onInstallHandled() {
+        pendingInstall.value = null
+        dispatch(HomeMutation.UpdateDownloadCancelled)
+    }
+
+    @MainThread
+    private fun enqueueEffect(key: String, effect: HomeUiEffect) {
+        val pending = PendingEffect(effectIds.getAndIncrement(), key, EffectKind.MESSAGE, effect)
+        var outcome: EnqueueOutcome? = null
+        writeState { state ->
+            val decision = decideEffectEnqueue(state.pendingEffects, state.blockedActions, pending)
+            outcome = decision.outcome
+            state.copy(
+                pendingEffects = decision.effects,
+                blockedActions = decision.blockedActions,
+                effectRecoveryRequired = decision.outcome == EnqueueOutcome.ACTION_BLOCKED ||
+                    decision.outcome == EnqueueOutcome.ACTION_OVERFLOW,
+            )
+        }
+        when (outcome) {
+            EnqueueOutcome.MESSAGE_REJECTED ->
+                logger.warn("Pending message rejected because the effect queue is full: $key")
+            EnqueueOutcome.ACTION_BLOCKED, EnqueueOutcome.ACTION_OVERFLOW ->
+                logger.error("Pending action blocked because the effect queue is full: $key")
+            EnqueueOutcome.ENQUEUED, EnqueueOutcome.MERGED, null -> Unit
+        }
+    }
+
+    private inline fun writeState(transform: (HomeUiState) -> HomeUiState) {
+        _uiState.update(transform)
+    }
+
+    private fun dispatch(mutation: HomeMutation) {
+        writeState { HomeReducer.reduce(it, mutation) }
+    }
+}

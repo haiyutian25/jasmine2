@@ -1,0 +1,7 @@
+<resources>
+    <!-- 界面配色由 Compose（JasmineTheme）决定；这里只关掉系统那张白色启动预览，
+         否则强制深色时冷启动会先闪一帧白，再切到深色的粒子页。 -->
+    <style name="Theme.Jasmine" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

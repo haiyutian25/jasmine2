@@ -1,0 +1,12 @@
+.gradle/
+.kotlin/
+build/
+*/build/
+**/build/
+local.properties
+*.hprof
+*.log
+hs_err_pid*.log
+.idea/
+.DS_Store
+captures/
