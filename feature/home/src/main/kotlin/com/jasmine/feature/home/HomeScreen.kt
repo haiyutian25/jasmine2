@@ -194,7 +194,6 @@ internal fun HomeScreen(
                     .fillMaxSize()
                     .graphicsLayer {
                         val progress = drawerProgress.value
-                        translationX = drawerWidthPx * 0.72f * progress
                         scaleX = 1f - 0.12f * progress
                         scaleY = 1f - 0.12f * progress
                         transformOrigin = TransformOrigin(0.5f, 0.5f)
