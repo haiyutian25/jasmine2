@@ -27,7 +27,7 @@
     <string name="settings_update_later">稍后再说</string>
     <string name="settings_update_open_release">打开发布页</string>
     <string name="settings_about">关于</string>
-    <string name="settings_about_app_name">茉莉五子棋</string>
+    <string name="settings_about_app_name">茉莉</string>
     <string name="settings_about_version">版本 %1$s</string>
     <string name="settings_about_tagline">清香一点，陪你日常</string>
     <string name="settings_about_feedback">意见反馈</string>
@@ -78,7 +78,7 @@
     <string name="board_you_white">你执白 · 后手</string>
 
     <!-- 主界面：选对手与执子 -->
-    <string name="setup_title">茉莉五子棋</string>
+    <string name="setup_title">茉莉</string>
     <string name="setup_subtitle">选好对手与执子，开始一局</string>
     <string name="setup_section_ai">选择对战 AI</string>
     <string name="setup_section_stone">选择执子</string>

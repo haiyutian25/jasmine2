@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 internal data class AppUiState(
     val pendingDeepLink: String? = null,

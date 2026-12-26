@@ -27,7 +27,7 @@
     <string name="settings_update_later">Later</string>
     <string name="settings_update_open_release">Open release page</string>
     <string name="settings_about">About</string>
-    <string name="settings_about_app_name">Jasmine Gomoku</string>
+    <string name="settings_about_app_name">Jasmine</string>
     <string name="settings_about_version">Version %1$s</string>
     <string name="settings_about_tagline">A little jasmine for every day</string>
     <string name="settings_about_feedback">Feedback</string>
@@ -78,7 +78,7 @@
     <string name="board_you_white">You play white · Second</string>
 
     <!-- Home: opponent and stone selection -->
-    <string name="setup_title">Jasmine Gomoku</string>
+    <string name="setup_title">Jasmine</string>
     <string name="setup_subtitle">Pick an opponent and your stones, then start</string>
     <string name="setup_section_ai">Choose your opponent</string>
     <string name="setup_section_stone">Choose your stones</string>

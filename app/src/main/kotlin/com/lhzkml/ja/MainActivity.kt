@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import android.content.Intent
 import android.os.Bundle

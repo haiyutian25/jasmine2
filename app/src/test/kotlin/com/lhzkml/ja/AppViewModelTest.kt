@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import androidx.lifecycle.SavedStateHandle
 import com.jasmine.core.logger.Logger

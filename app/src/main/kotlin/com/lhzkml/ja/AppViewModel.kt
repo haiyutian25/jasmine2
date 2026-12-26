@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import androidx.annotation.MainThread
 import androidx.lifecycle.SavedStateHandle

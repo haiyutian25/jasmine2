@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory

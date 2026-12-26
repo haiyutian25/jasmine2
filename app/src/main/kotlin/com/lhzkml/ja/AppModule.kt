@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import com.jasmine.core.common.ApplicationScope
 import com.jasmine.core.common.DefaultDispatcher

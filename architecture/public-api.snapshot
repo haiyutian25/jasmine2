@@ -1,6 +1,6 @@
-:app:src/main/kotlin/com/lhzkml/wuziqi/AppModule.kt: object AppModule
-:app:src/main/kotlin/com/lhzkml/wuziqi/JasmineApplication.kt: class JasmineApplication : Application(), Configuration.Provider
-:app:src/main/kotlin/com/lhzkml/wuziqi/MainActivity.kt: class MainActivity : AppCompatActivity()
+:app:src/main/kotlin/com/lhzkml/ja/AppModule.kt: object AppModule
+:app:src/main/kotlin/com/lhzkml/ja/JasmineApplication.kt: class JasmineApplication : Application(), Configuration.Provider
+:app:src/main/kotlin/com/lhzkml/ja/MainActivity.kt: class MainActivity : AppCompatActivity()
 :core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: sealed interface AppResult<out T>
 :core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: enum class NetworkKind(val transient: Boolean)
 :core:common:src/main/kotlin/com/jasmine/core/common/AppResult.kt: enum class AuthReason
@@ -63,11 +63,11 @@
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/SyncConstraints.kt: fun connectedConstraints(): Constraints
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerConfiguration.kt: fun workManagerConfiguration(workerFactory: HiltWorkerFactory): Configuration
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerModule.kt: object WorkManagerModule
+:data:src/main/kotlin/com/jasmine/data/agent/AgentChatRepositoryImpl.kt: class AgentChatRepositoryImpl @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val logger: Logger, ) : AgentChatRepository
 :data:src/main/kotlin/com/jasmine/data/di/DataNetworkModule.kt: object DataNetworkModule
 :data:src/main/kotlin/com/jasmine/data/di/DataStoreModule.kt: object DataStoreModule
 :data:src/main/kotlin/com/jasmine/data/di/DatabaseModule.kt: object DatabaseModule
 :data:src/main/kotlin/com/jasmine/data/di/UpdateEndpointsModule.kt: object UpdateEndpointsModule
-:data:src/main/kotlin/com/jasmine/data/engine/RapfiEngine.kt: class RapfiEngine @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val logger: Logger, ) : GomokuEngine
 :data:src/main/kotlin/com/jasmine/data/local/FavoriteOutboxEntity.kt: data class FavoriteOutboxEntity( @androidx.room.PrimaryKey val idempotencyKey: String, val accountId: String, val generation: Long, val itemId: Long, val favorite: Boolean, )
 :data:src/main/kotlin/com/jasmine/data/local/ItemDao.kt: interface ItemDao
 :data:src/main/kotlin/com/jasmine/data/local/ItemEntity.kt: data class ItemEntity( val accountId: String, val id: Long, val title: String, val body: String, val isFavorite: Boolean, )
@@ -98,18 +98,110 @@
 :data:src/main/kotlin/com/jasmine/data/repository/UiPreferencesRepositoryImpl.kt: class UiPreferencesRepositoryImpl @Inject constructor( private val dataStore: DataStore<Preferences>, @ApplicationScope scope: CoroutineScope, private val localErrorMapper: LocalErrorMapper, private val logger: Logger, ) : UiPreferencesRepository
 :data:src/main/kotlin/com/jasmine/data/repository/WorkManagerSyncScheduler.kt: class WorkManagerSyncScheduler @Inject constructor( private val workManager: WorkManager, private val sessionRepository: SessionRepository, private val localErrorMapper: LocalErrorMapper, ) : SyncScheduler
 :data:src/main/kotlin/com/jasmine/data/worker/SyncFavoritesWorker.kt: class SyncFavoritesWorker @AssistedInject constructor( @Assisted context: Context, @Assisted parameters: WorkerParameters, private val syncPendingItems: SyncPendingItemsUseCase, private val sessionRepository: SessionRepository, private val logger: Logger, ) : CoroutineWorker(context, parameters)
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiConverter<KotlinType, FfiType>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiConverterRustBuffer<KotlinType>: FfiConverter<KotlinType, RustBuffer.ByValue>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: class InternalException(message: String) : kotlin.Exception(message)
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: interface UniffiRustCallStatusErrorHandler<E>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: object UniffiNullRustCallStatusErrorHandler: UniffiRustCallStatusErrorHandler<InternalException>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public fun uniffiEnsureInitialized()
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: interface Disposable
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: object UniffiWithHandle
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: interface UniffiCleaner
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterUInt: FfiConverter<UInt, Int>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterULong: FfiConverter<ULong, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterLong: FfiConverter<Long, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterDouble: FfiConverter<Double, Double>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterBoolean: FfiConverter<Boolean, Byte>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface AgentRuntimeInterface
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAgentRuntime: FfiConverter<AgentRuntime, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiSessionListener
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiSessionListener: FfiConverter<FfiSessionListener, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface SessionHandleInterface
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeSessionHandle: FfiConverter<SessionHandle, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class AssemblyPreview ( var `fingerprint`: kotlin.String , var `formatVersion`: kotlin.UInt , var `assemblerVersion`: kotlin.String , var `modules`: List<ModuleInfo> , var `prompt`: kotlin.String , var `tools`: List<ToolInfo> , var `permissions`: List<kotlin.String> , var `tokenEstimate`: kotlin.UInt , var `promptCharCount`: kotlin.UInt , var `hasModel`: kotlin.Boolean , var `modelProtocols`: List<kotlin.String> , var `modelCredential`: kotlin.String? , var `loopMaxIterations`: kotlin.UInt , var `loopTermination`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPreview>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiContextUsageSnapshot ( var `conversationId`: kotlin.String , var `lastTokens`: kotlin.Long , var `contextSize`: kotlin.Long? , var `usageByCategory`: FfiUsageByCategory? )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiContextUsageSnapshot: FfiConverterRustBuffer<FfiContextUsageSnapshot>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiContextWindowChoice ( var `label`: kotlin.String , var `tokens`: kotlin.Long )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiContextWindowChoice: FfiConverterRustBuffer<FfiContextWindowChoice>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiConversation ( var `id`: kotlin.String , var `title`: kotlin.String , var `updatedAtMs`: kotlin.ULong , var `messages`: List<FfiMessage> )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiConversation: FfiConverterRustBuffer<FfiConversation>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiConversationSummary ( var `id`: kotlin.String , var `title`: kotlin.String , var `updatedAtMs`: kotlin.ULong , var `messageCount`: kotlin.UInt )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiConversationSummary: FfiConverterRustBuffer<FfiConversationSummary>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiLocalCustomModels ( /** * 规范化后的模型数组 JSON（字段名与 `models.json` 一致）。 */ var `modelsJson`: kotlin.String , var `availableModels`: List<kotlin.String> , /** * `models.json` 绝对/完整路径。 */ var `path`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiLocalCustomModels: FfiConverterRustBuffer<FfiLocalCustomModels>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiMessage ( var `role`: FfiRole , var `content`: kotlin.String , var `toolCalls`: List<FfiToolCall> , var `toolCallId`: kotlin.String? )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiMessage: FfiConverterRustBuffer<FfiMessage>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiModelSettings ( var `provider`: kotlin.String , var `supportsToolCall`: kotlin.Boolean , var `supportsImages`: kotlin.Boolean , var `supportsReasoning`: kotlin.Boolean , var `onlyReasoning`: kotlin.Boolean , var `isThinkingForced`: kotlin.Boolean , var `canToggleThinking`: kotlin.Boolean , var `isThinking`: kotlin.Boolean , var `reasoningEffort`: kotlin.String? , var `maxInputTokens`: kotlin.Long? , var `maxOutputTokens`: kotlin.Long? , var `temperature`: kotlin.Double? , var `contextLength`: kotlin.String? , var `contextTokens`: kotlin.Long? , var `contextChoices`: List<FfiContextWindowChoice> , /** * `omit` / `direct`。 */ var `imageInputMode`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiModelSettings: FfiConverterRustBuffer<FfiModelSettings>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiPersistedContextUsage ( var `contextTokens`: kotlin.Long , var `usageByCategory`: FfiUsageByCategory )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiPersistedContextUsage: FfiConverterRustBuffer<FfiPersistedContextUsage>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiReasoningEffortOption ( var `value`: kotlin.String , var `label`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiReasoningEffortOption: FfiConverterRustBuffer<FfiReasoningEffortOption>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiReasoningEffortTable ( /** * 识别出的供应商标识（deepseek / openai / anthropic / gemini / generic）。 */ var `provider`: kotlin.String , var `defaultValue`: kotlin.String , var `options`: List<FfiReasoningEffortOption> )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiReasoningEffortTable: FfiConverterRustBuffer<FfiReasoningEffortTable>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiToolCall ( var `id`: kotlin.String , var `name`: kotlin.String , var `arguments`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiToolCall: FfiConverterRustBuffer<FfiToolCall>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiTurnMetrics ( var `turnId`: kotlin.ULong , var `latencyMs`: kotlin.ULong , var `firstTokenMs`: kotlin.ULong? , var `promptTokens`: kotlin.ULong , var `completionTokens`: kotlin.ULong , var `cachedPromptTokens`: kotlin.ULong , var `cacheWritePromptTokens`: kotlin.ULong , var `reasoningTokens`: kotlin.ULong , var `hasUsage`: kotlin.Boolean , var `retries`: kotlin.UInt , var `modelCalls`: kotlin.UInt , var `toolCalls`: kotlin.UInt , var `success`: kotlin.Boolean )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiTurnMetrics: FfiConverterRustBuffer<FfiTurnMetrics>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiTurnUsageSnapshot ( var `contextTokens`: kotlin.Long , var `contextSize`: kotlin.Long? , var `modelId`: kotlin.String? , var `usageByCategory`: FfiUsageByCategory , var `updatedAtMs`: kotlin.ULong )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiTurnUsageSnapshot: FfiConverterRustBuffer<FfiTurnUsageSnapshot>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiUsageByCategory ( var `systemPrompt`: kotlin.Long , var `conversation`: kotlin.Long , var `tools`: kotlin.Long , var `mcp`: kotlin.Long , var `skills`: kotlin.Long , var `version`: kotlin.UInt )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiUsageByCategory: FfiConverterRustBuffer<FfiUsageByCategory>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class ModuleInfo ( var `id`: kotlin.String , var `version`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeModuleInfo: FfiConverterRustBuffer<ModuleInfo>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class SessionRequest ( var `prompt`: kotlin.String , /** * 目标会话 ID；为空时由 Rust 新建一个会话 ID（可通过 SessionHandle 获取）。 */ var `conversationId`: kotlin.String? , /** * `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。 */ var `protocol`: kotlin.String? , /** * OpenAI 端点：`chat`（缺省，`/chat/completions`）或 `responses`（`/responses`）。 */ var `api`: kotlin.String? , var `baseUrl`: kotlin.String , var `apiKey`: kotlin.String , var `model`: kotlin.String , /** * 思考强度档位（来自 `reasoning_effort_table` 的 value）；为空不指定。 */ var `reasoningEffort`: kotlin.String? )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequest>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class ToolInfo ( var `name`: kotlin.String , var `description`: kotlin.String , var `parametersJson`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeToolInfo: FfiConverterRustBuffer<ToolInfo>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: sealed class AgentFfiException: kotlin.Exception()
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAgentFfiError : FfiConverterRustBuffer<AgentFfiException>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiDeltaKind
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiDeltaKind: FfiConverterRustBuffer<FfiDeltaKind>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiRole
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiRole: FfiConverterRustBuffer<FfiRole>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalBoolean: FfiConverterRustBuffer<kotlin.Boolean?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiContextUsageSnapshot: FfiConverterRustBuffer<FfiContextUsageSnapshot?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiConversation: FfiConverterRustBuffer<FfiConversation?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiPersistedContextUsage: FfiConverterRustBuffer<FfiPersistedContextUsage?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiTurnUsageSnapshot: FfiConverterRustBuffer<FfiTurnUsageSnapshot?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiUsageByCategory: FfiConverterRustBuffer<FfiUsageByCategory?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiContextWindowChoice: FfiConverterRustBuffer<List<FfiContextWindowChoice>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiConversationSummary: FfiConverterRustBuffer<List<FfiConversationSummary>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiMessage: FfiConverterRustBuffer<List<FfiMessage>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiReasoningEffortOption: FfiConverterRustBuffer<List<FfiReasoningEffortOption>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiToolCall: FfiConverterRustBuffer<List<FfiToolCall>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeModuleInfo: FfiConverterRustBuffer<List<ModuleInfo>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeToolInfo: FfiConverterRustBuffer<List<ToolInfo>>
 :domain:src/main/kotlin/com/jasmine/domain/model/AppLanguage.kt: enum class AppLanguage(val languageTag: String)
 :domain:src/main/kotlin/com/jasmine/domain/model/AppTheme.kt: enum class AppTheme
 :domain:src/main/kotlin/com/jasmine/domain/model/AppUpdateInfo.kt: data class AppUpdateInfo( val currentVersion: String, val latestVersion: String, val releaseTitle: String, val releaseNotes: String, val releaseUrl: String, val apkUrl: String? = null, val apkSizeBytes: Long? = null, val apkSha256: String? = null, val publishedAt: String = "", )
-:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: enum class AiLevel
-:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: data class EngineStone( val x: Int, val y: Int, val black: Boolean, )
-:domain:src/main/kotlin/com/jasmine/domain/model/GomokuEngine.kt: data class EngineMove( val x: Int, val y: Int, val winRate: Double? = null, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: enum class ChatRole
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: enum class ChatDeltaKind
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatToolRecord( val name: String, val arguments: String, val output: String? = null, val isError: Boolean = false, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatTurn( val role: ChatRole, val content: String, val toolCalls: List<ChatToolRecord> = emptyList(), )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatConversationSummary( val id: String, val title: String, val updatedAt: Long, val messageCount: Int, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatConversation( val id: String, val title: String, val updatedAt: Long, val messages: List<ChatTurn>, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatProviderConfig( val protocol: String = "openai", /** OpenAI 端点：`chat`（Chat Completions，缺省）或 `responses`（Responses API）。 */ val api: String = "chat", val baseUrl: String = "", val model: String = "", val apiKey: String = "", /** 思考强度档位值（由 Rust 档位表给出，例如 DeepSeek 的 none/low/high/max）；空表示不指定。 */ val reasoningEffort: String = "", )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatReasoningEffortOption( val value: String, val label: String, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatReasoningEffortTable( val provider: String, val defaultValue: String, val options: List<ChatReasoningEffortOption>, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: sealed interface ChatStreamEvent
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatUsageByCategory( val systemPrompt: Long = 0, val conversation: Long = 0, val tools: Long = 0, val mcp: Long = 0, val skills: Long = 0, val version: Int = 1, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatContextUsage( val conversationId: String, val lastTokens: Long, val contextSize: Long? = null, val usageByCategory: ChatUsageByCategory? = null, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatModelProfile( /** 模型 ID（等于请求里的 model 名，也是 Rust `CustomModel.id`）。 */ val id: String = "", /** 服务商名称（Rust `CustomModel.name`）。 */ val providerName: String = "", val baseUrl: String = "", val apiKey: String = "", /** 模型名（Rust `CustomModel.id`，用于列表展示与请求）。 */ val model: String = "", /** 接口协议：openai / anthropic / gemini。 */ val protocol: String = "openai", /** 传输协议：chat / responses（仅 OpenAI 显示）。 */ val api: String = "chat", val supportsToolCall: Boolean = true, val supportsImages: Boolean = false, val supportsReasoning: Boolean = true, val onlyReasoning: Boolean = false, val maxInputTokens: Long? = null, val maxOutputTokens: Long? = null, val contextLengths: List<Long> = emptyList(), val defaultContextLength: Long? = null, val effortLevels: List<String> = emptyList(), val defaultEffort: String = "", )
 :domain:src/main/kotlin/com/jasmine/domain/model/Item.kt: data class Item( val id: Long, val title: String, val body: String, val isFavorite: Boolean, )
 :domain:src/main/kotlin/com/jasmine/domain/model/NavigationStyle.kt: enum class NavigationStyle
 :domain:src/main/kotlin/com/jasmine/domain/model/SessionState.kt: sealed interface SessionState
+:domain:src/main/kotlin/com/jasmine/domain/repository/AgentChatRepository.kt: interface AgentChatRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/AppLanguageRepository.kt: interface AppLanguageRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/AppUpdateRepository.kt: interface AppUpdateRepository
-:domain:src/main/kotlin/com/jasmine/domain/repository/GomokuEngine.kt: interface GomokuEngine
 :domain:src/main/kotlin/com/jasmine/domain/repository/ItemRepository.kt: interface ItemRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/SessionRepository.kt: interface SessionRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/SyncScheduler.kt: interface SyncScheduler
@@ -119,7 +211,6 @@
 :domain:src/main/kotlin/com/jasmine/domain/usecase/LogoutUseCase.kt: class LogoutUseCase @Inject constructor( private val sessionRepository: SessionRepository, )
 :domain:src/main/kotlin/com/jasmine/domain/usecase/ObserveItemsUseCase.kt: class ObserveItemsUseCase @Inject constructor( private val repository: ItemRepository, )
 :domain:src/main/kotlin/com/jasmine/domain/usecase/RefreshItemsUseCase.kt: class RefreshItemsUseCase @Inject constructor( private val repository: ItemRepository, )
-:domain:src/main/kotlin/com/jasmine/domain/usecase/RequestAiMoveUseCase.kt: class RequestAiMoveUseCase @Inject constructor( private val engine: GomokuEngine, )
 :domain:src/main/kotlin/com/jasmine/domain/usecase/ResolveAccountUseCase.kt: class ResolveAccountUseCase @Inject constructor( private val sessionRepository: SessionRepository, )
 :domain:src/main/kotlin/com/jasmine/domain/usecase/SyncPendingItemsUseCase.kt: class SyncPendingItemsUseCase @Inject constructor( private val repository: ItemRepository, )
 :domain:src/main/kotlin/com/jasmine/domain/usecase/ToggleFavoriteUseCase.kt: class ToggleFavoriteUseCase @Inject constructor( private val repository: ItemRepository, private val syncScheduler: SyncScheduler, )

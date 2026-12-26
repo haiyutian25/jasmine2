@@ -1,4 +1,4 @@
-package com.lhzkml.wuziqi
+package com.lhzkml.ja
 
 import com.jasmine.feature.home.HomeDeepLinks
 import com.jasmine.feature.home.HomeRoute
