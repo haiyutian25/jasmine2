@@ -56,10 +56,7 @@ pub fn collect_request_credits_from_history(history: &[Value]) -> BTreeMap<Strin
             format!("message:{message}")
         };
         let map_key = format!("{request_id}\n{key_part}");
-        credits.insert(
-            map_key,
-            (request_id.to_string(), key_part, amount),
-        );
+        credits.insert(map_key, (request_id.to_string(), key_part, amount));
     }
     let mut sums: BTreeMap<String, f64> = BTreeMap::new();
     for (request_id, _, credit) in credits.into_values() {

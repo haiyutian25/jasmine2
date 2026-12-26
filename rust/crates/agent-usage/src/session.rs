@@ -2,9 +2,7 @@
 //! （对应 3558 m11630 的 `resolveSessionContextSize`/`buildSessionUsageUpdate` 与
 //! component-session-files m98977 的 `resolvePersistedRequestModelId`/`buildSessionUsageSnapshot`）。
 
-use crate::calc::{
-    UsageByCategory, compute_usage_by_category, strip_first_hidden_section,
-};
+use crate::calc::{UsageByCategory, compute_usage_by_category, strip_first_hidden_section};
 use agent_models::CustomModel;
 use agent_protocol::{Message, Role};
 use serde_json::Value;
@@ -49,6 +47,7 @@ pub fn resolve_persisted_request_model_id(history: &[Value]) -> Option<String> {
 /// - 有显式模型时解析模型；解析不到则返回 None；
 /// - 无显式模型且历史非空时返回 None（避免回放时以默认模型预算闪烁）；
 /// - 否则用默认模型（Rust 侧无内置目录时由调用方传入 None）。
+///
 /// 预算按 `resolveEffectiveContextBudget` 计算：override → defaultLength → 候选首项 → maxInputTokens。
 pub fn resolve_session_context_size(
     has_explicit_model: bool,

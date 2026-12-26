@@ -62,12 +62,8 @@ pub fn read_persisted_context_usage(history: &[Value]) -> Option<PersistedContex
             Some(value) if value.is_finite() && value >= 0.0 => value as i64,
             _ => return None,
         };
-        let Some(usage) = object.get("usageByCategory") else {
-            return None;
-        };
-        let Some(usage_object) = usage.as_object() else {
-            return None;
-        };
+        let usage = object.get("usageByCategory")?;
+        let usage_object = usage.as_object()?;
         if usage_object.get("version").and_then(Value::as_f64)
             != Some(CONTEXT_USAGE_BY_CATEGORY_VERSION as f64)
         {

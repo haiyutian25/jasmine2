@@ -33,9 +33,11 @@ mod tests {
 
     #[test]
     fn reads_text_delta() {
-        let decoded = decode(&event(r#"{"type":"response.output_text.delta","delta":"你好"}"#))
-            .unwrap()
-            .unwrap();
+        let decoded = decode(&event(
+            r#"{"type":"response.output_text.delta","delta":"你好"}"#,
+        ))
+        .unwrap()
+        .unwrap();
         assert_eq!(decoded.text(), Some("你好"));
         assert_eq!(decoded.reasoning(), None);
         assert!(!decoded.is_completed());

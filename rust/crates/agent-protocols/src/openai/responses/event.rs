@@ -55,11 +55,9 @@ impl ResponseStreamEvent {
                     .clone()
                     .unwrap_or_else(|| "response.failed".to_owned()),
             ),
-            StreamEvent::Error { message } => Some(
-                message
-                    .clone()
-                    .unwrap_or_else(|| "error".to_owned()),
-            ),
+            StreamEvent::Error { message } => {
+                Some(message.clone().unwrap_or_else(|| "error".to_owned()))
+            }
             _ => None,
         }
     }

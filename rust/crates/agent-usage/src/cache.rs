@@ -110,7 +110,12 @@ impl UsageCache {
     /// - 新更新未携带 usageByCategory 时沿用旧值：若 lastTokens 增量 >= 0 则把增量加到
     ///   conversation；增量为负则丢弃分类；
     /// - 其它字段为 undefined 时沿用旧值（inputTokens/outputTokens 缺省为 0）。
-    pub fn update(&mut self, conversation_id: &str, update: &UsageUpdate, now_ms: u64) -> UsageEntry {
+    pub fn update(
+        &mut self,
+        conversation_id: &str,
+        update: &UsageUpdate,
+        now_ms: u64,
+    ) -> UsageEntry {
         let existing = self.cache.get(conversation_id).cloned();
         let mut usage = match update.usage_by_category {
             Some(value) => Some(value),
@@ -153,16 +158,19 @@ impl UsageCache {
             last_output_tokens: update
                 .last_output_tokens
                 .or_else(|| existing.as_ref().and_then(|entry| entry.last_output_tokens)),
-            cached_input_tokens: update
-                .cached_input_tokens
-                .or_else(|| existing.as_ref().and_then(|entry| entry.cached_input_tokens)),
+            cached_input_tokens: update.cached_input_tokens.or_else(|| {
+                existing
+                    .as_ref()
+                    .and_then(|entry| entry.cached_input_tokens)
+            }),
             credit: update
                 .credit
                 .or_else(|| existing.as_ref().and_then(|entry| entry.credit)),
             usage_by_category: usage,
             updated_at: now_ms,
         };
-        self.cache.insert(conversation_id.to_string(), entry.clone());
+        self.cache
+            .insert(conversation_id.to_string(), entry.clone());
         self.fire_change(conversation_id);
         entry
     }
@@ -331,14 +339,9 @@ pub fn parse_usage_from_session_update(update: &Value) -> Option<UsageUpdate> {
             usage_by_category: None,
         });
     }
-    let input_tokens = number_or_zero_i64(first_non_null(
-        source,
-        &["inputTokens", "input_tokens"],
-    ));
-    let output_tokens = number_or_zero_i64(first_non_null(
-        source,
-        &["outputTokens", "output_tokens"],
-    ));
+    let input_tokens = number_or_zero_i64(first_non_null(source, &["inputTokens", "input_tokens"]));
+    let output_tokens =
+        number_or_zero_i64(first_non_null(source, &["outputTokens", "output_tokens"]));
     if input_tokens != 0 || output_tokens != 0 {
         let last_tokens = optional_number_i64(first_non_null(
             source,
@@ -356,7 +359,11 @@ pub fn parse_usage_from_session_update(update: &Value) -> Option<UsageUpdate> {
             )),
             cached_input_tokens: optional_number_i64(first_non_null(
                 source,
-                &["cachedInputTokens", "cache_read_input_tokens", "cached_tokens"],
+                &[
+                    "cachedInputTokens",
+                    "cache_read_input_tokens",
+                    "cached_tokens",
+                ],
             )),
             credit: optional_number_f64(first_non_null(source, &["credit", "cost"])),
             usage_by_category: None,
@@ -373,7 +380,7 @@ pub fn to_context_usage_snapshot(
 ) -> Option<ContextUsageSnapshot> {
     let last_tokens = entry
         .last_tokens
-        .or_else(|| if entry.input_tokens > 0 { Some(entry.input_tokens) } else { None })?;
+        .or((entry.input_tokens > 0).then_some(entry.input_tokens))?;
     if last_tokens <= 0 {
         return None;
     }
@@ -502,7 +509,12 @@ impl CoalescingContextUsageOutlet {
         self.disposed
     }
 
-    fn send(entry: &mut OutletEntry, snapshot: &ContextUsageSnapshot, now_ms: u64, sink: &dyn ContextUsageSink) {
+    fn send(
+        entry: &mut OutletEntry,
+        snapshot: &ContextUsageSnapshot,
+        now_ms: u64,
+        sink: &dyn ContextUsageSink,
+    ) {
         entry.last_sent = Some(snapshot.clone());
         entry.last_sent_at = Some(now_ms);
         sink.sync_context_usage(snapshot);

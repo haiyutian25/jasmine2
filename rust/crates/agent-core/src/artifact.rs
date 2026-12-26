@@ -76,9 +76,7 @@ impl Artifact {
                     Some(model) => Json::obj([
                         (
                             "protocols",
-                            Json::Array(
-                                model.protocols.iter().map(|p| Json::str(p)).collect(),
-                            ),
+                            Json::Array(model.protocols.iter().map(Json::str).collect()),
                         ),
                         ("credential", Json::str(&model.credential)),
                         (

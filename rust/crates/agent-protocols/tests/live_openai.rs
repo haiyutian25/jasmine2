@@ -5,13 +5,13 @@
 //! ```text
 //! JASMINE_LIVE_API_KEY=... JASMINE_LIVE_BASE_URL=https://api.deepseek.com \
 //! JASMINE_LIVE_MODEL=deepseek-flash \
-//! cargo test -p jasmine-protocols --test live_openai -- --nocapture --test-threads=1
+//! cargo test -p agent-protocols --test live_openai -- --nocapture --test-threads=1
 //! ```
 
-use futures_util::StreamExt;
 use agent_protocol::Message;
 use agent_protocols::openai::{chat, responses};
 use agent_transport::HttpClient;
+use futures_util::StreamExt;
 use std::time::Duration;
 
 fn env(name: &str) -> Option<String> {
@@ -52,8 +52,11 @@ fn client() -> HttpClient {
     HttpClient::new(Duration::from_secs(120)).expect("构建 HTTP 客户端")
 }
 
-fn chat_headers<'a>(auth: &'a str) -> [(&'a str, &'a str); 2] {
-    [("Authorization", auth), ("Content-Type", "application/json")]
+fn chat_headers(auth: &str) -> [(&str, &str); 2] {
+    [
+        ("Authorization", auth),
+        ("Content-Type", "application/json"),
+    ]
 }
 
 #[tokio::test]
@@ -94,8 +97,15 @@ async fn chat_completions_streams_reasoning_then_text() {
         reasoning.chars().count()
     );
     assert!(!text.trim().is_empty(), "正文为空");
-    assert!(!reasoning.trim().is_empty(), "推理模型应流出 reasoning_content");
-    assert_eq!(finish_reason.as_deref(), Some("stop"), "256 预算下应正常结束");
+    assert!(
+        !reasoning.trim().is_empty(),
+        "推理模型应流出 reasoning_content"
+    );
+    assert_eq!(
+        finish_reason.as_deref(),
+        Some("stop"),
+        "256 预算下应正常结束"
+    );
 }
 
 #[tokio::test]

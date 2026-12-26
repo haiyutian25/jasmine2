@@ -6,7 +6,7 @@
 
 use crate::join_url;
 use agent_protocol::{Message, Role};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// 生成请求路径。
@@ -127,7 +127,10 @@ pub fn build_body_with_tools(
     if let Some(max_tokens) = max_tokens {
         generation["maxOutputTokens"] = json!(max_tokens);
     }
-    if generation.as_object().is_some_and(|object| !object.is_empty()) {
+    if generation
+        .as_object()
+        .is_some_and(|object| !object.is_empty())
+    {
         body["generationConfig"] = generation;
     }
     if !tools.is_empty() {
@@ -222,11 +225,19 @@ mod tests {
     #[test]
     fn endpoint_switches_on_streaming() {
         assert_eq!(
-            endpoint("https://generativelanguage.googleapis.com/v1beta", "gemini-2.0-flash", false),
+            endpoint(
+                "https://generativelanguage.googleapis.com/v1beta",
+                "gemini-2.0-flash",
+                false
+            ),
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
         );
         assert_eq!(
-            endpoint("https://generativelanguage.googleapis.com/v1beta/", "gemini-2.0-flash", true),
+            endpoint(
+                "https://generativelanguage.googleapis.com/v1beta/",
+                "gemini-2.0-flash",
+                true
+            ),
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:streamGenerateContent?alt=sse"
         );
     }
@@ -289,7 +300,10 @@ mod tests {
         let result_parts = contents[2]["parts"].as_array().unwrap();
         assert_eq!(result_parts.len(), 2);
         assert_eq!(result_parts[0]["functionResponse"]["name"], "echo");
-        assert_eq!(result_parts[0]["functionResponse"]["response"]["content"], "x");
+        assert_eq!(
+            result_parts[0]["functionResponse"]["response"]["content"],
+            "x"
+        );
         assert_eq!(
             body["tools"][0]["functionDeclarations"][0]["parameters"]["type"],
             "OBJECT"

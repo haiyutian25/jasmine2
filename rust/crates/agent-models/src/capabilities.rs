@@ -13,11 +13,10 @@
 //!   `tools` / `tool_choice`，`supportsImages === false` 时把数组 content 扁平为文本。
 
 use crate::model::{CustomModel, ModelContextWindow};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 合法推理档位（顺序即强弱顺序，与原始 `VALID_REASONING_EFFORTS` 一致）。
-pub const VALID_REASONING_EFFORTS: [&str; 6] =
-    ["minimal", "low", "medium", "high", "xhigh", "max"];
+pub const VALID_REASONING_EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// 输出 token 上限（原始 `validateMaxTokens` 上限 100000）。
 pub const MAX_OUTPUT_TOKENS_LIMIT: i64 = 100_000;
@@ -40,11 +39,13 @@ pub fn normalize_reasoning_effort(value: &str) -> Option<&'static str> {
 }
 
 /// 原始 `resolveSupportedEfforts`：过滤掉非法档位；为空时视为未配置。
+/// 另外保留模型配置里显式声明的 `none`（关闭思考），使配置页的“全档位含 none”
+/// 与 `canDisableThinking` 语义在 Rust 档位表里保持一致。
 pub fn resolve_supported_efforts(model: &CustomModel) -> Option<Vec<String>> {
     let efforts: Vec<String> = model
         .reasoning_supported_efforts_raw()
         .into_iter()
-        .filter_map(|value| normalize_reasoning_effort(&value).map(str::to_string))
+        .filter_map(|value| normalize_config_effort(&value))
         .collect();
     if efforts.is_empty() {
         None
@@ -53,17 +54,25 @@ pub fn resolve_supported_efforts(model: &CustomModel) -> Option<Vec<String>> {
     }
 }
 
-/// 原始 `resolveDefaultEffort`：`defaultEffort` 优先，其次 `effort`，均需合法。
+/// 配置层允许的档位：在 `VALID_REASONING_EFFORTS` 之外额外接受 `none`（关闭思考）。
+fn normalize_config_effort(value: &str) -> Option<String> {
+    if value == "none" {
+        return Some(value.to_string());
+    }
+    normalize_reasoning_effort(value).map(str::to_string)
+}
+
+/// 原始 `resolveDefaultEffort`：`defaultEffort` 优先，其次 `effort`，均需合法；
+/// 配置层同样接受 `none`。
 pub fn resolve_default_effort(model: &CustomModel) -> Option<String> {
     model
         .reasoning_str("defaultEffort")
-        .and_then(normalize_reasoning_effort)
+        .and_then(normalize_config_effort)
         .or_else(|| {
             model
                 .reasoning_str("effort")
-                .and_then(normalize_reasoning_effort)
+                .and_then(normalize_config_effort)
         })
-        .map(str::to_string)
 }
 
 /// 原始 `clampEffortToSupported`：不在支持列表时优先向下找最近支持档位，
@@ -103,8 +112,7 @@ pub fn clamp_effort_to_supported(
 
 /// 原始 `isThinkingForced`：`onlyReasoning === true` 或 `reasoning.canDisableThinking === false`。
 pub fn is_thinking_forced(model: &CustomModel) -> bool {
-    model.only_reasoning == Some(true)
-        || model.reasoning_bool("canDisableThinking") == Some(false)
+    model.only_reasoning == Some(true) || model.reasoning_bool("canDisableThinking") == Some(false)
 }
 
 /// 原始 `canDisableThinking`：`onlyReasoning` 为真返回 false，否则看 `canDisableThinking !== false`。
@@ -154,9 +162,9 @@ pub fn resolve_reasoning_settings(
         .reasoning_effort
         .as_deref()
         .and_then(normalize_reasoning_effort);
-    let effort = clamp_effort_to_supported(requested, supported.as_deref()).or_else(|| {
-        clamp_effort_to_supported(resolve_default_effort(model).as_deref(), supported.as_deref())
-    });
+    let default_effort = resolve_default_effort(model).filter(|value| value != "none");
+    let effort = clamp_effort_to_supported(requested, supported.as_deref())
+        .or_else(|| clamp_effort_to_supported(default_effort.as_deref(), supported.as_deref()));
     ThinkingSettings {
         is_thinking: true,
         reasoning_effort: effort,
@@ -165,7 +173,14 @@ pub fn resolve_reasoning_settings(
 
 /// 原始 `configureThinkingSettings` 的兜底：开启思考但没有档位时 clamp `high`（失败再用 `high`）。
 pub fn fallback_reasoning_effort(model: &CustomModel) -> String {
-    let supported = resolve_supported_efforts(model);
+    let supported: Option<Vec<String>> = resolve_supported_efforts(model)
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|value| value != "none")
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty());
     clamp_effort_to_supported(Some("high"), supported.as_deref())
         .unwrap_or_else(|| "high".to_string())
 }
@@ -402,7 +417,11 @@ pub fn get_max_output_tokens(
     use_catalog_fallback: bool,
     env_value: Option<&str>,
 ) -> Option<i64> {
-    let base = model_max.or(if use_catalog_fallback { catalog_max } else { None });
+    let base = model_max.or(if use_catalog_fallback {
+        catalog_max
+    } else {
+        None
+    });
     let Some(env_value) = env_value.filter(|value| !value.is_empty()) else {
         return base;
     };
@@ -763,16 +782,61 @@ mod tests {
         }));
         assert_eq!(
             resolve_supported_efforts(&m),
-            Some(vec!["low".to_string(), "high".to_string(), "max".to_string()])
+            Some(vec![
+                "low".to_string(),
+                "high".to_string(),
+                "max".to_string()
+            ])
         );
         assert_eq!(resolve_default_effort(&m).as_deref(), Some("high"));
 
         let only_effort = model(json!({"id": "m", "reasoning": {"effort": "medium"}}));
-        assert_eq!(resolve_default_effort(&only_effort).as_deref(), Some("medium"));
+        assert_eq!(
+            resolve_default_effort(&only_effort).as_deref(),
+            Some("medium")
+        );
 
         let invalid = model(json!({"id": "m", "reasoning": {"defaultEffort": "turbo"}}));
         assert_eq!(resolve_default_effort(&invalid), None);
         assert_eq!(resolve_supported_efforts(&invalid), None);
+
+        // 配置显式声明 none：保留在支持列表与默认档位中，由 canDisableThinking 约束生效时机。
+        let with_none = model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "reasoning": {
+                "defaultEffort": "none",
+                "supportedEfforts": ["none", "low", "high", "max"]
+            }
+        }));
+        assert_eq!(
+            resolve_supported_efforts(&with_none),
+            Some(vec![
+                "none".to_string(),
+                "low".to_string(),
+                "high".to_string(),
+                "max".to_string()
+            ])
+        );
+        assert_eq!(resolve_default_effort(&with_none).as_deref(), Some("none"));
+        assert_eq!(fallback_reasoning_effort(&with_none), "high");
+        // 关闭思考时的默认档位不应把 none 当作“开启思考后的档位”。
+        let fallback = resolve_reasoning_settings(
+            &model(json!({
+                "id": "m",
+                "supportsReasoning": true,
+                "reasoning": {
+                    "defaultEffort": "none",
+                    "supportedEfforts": ["none", "low", "high"]
+                }
+            })),
+            &ThinkingOverrides {
+                is_thinking: Some(true),
+                reasoning_effort: None,
+            },
+        );
+        assert!(fallback.is_thinking);
+        assert_ne!(fallback.reasoning_effort.as_deref(), Some("none"));
     }
 
     #[test]
@@ -938,8 +1002,14 @@ mod tests {
         assert_eq!(labels, vec!["32K", "128K"]);
         assert_eq!(resolution.default_label.as_deref(), Some("32K"));
         assert_eq!(resolution.default_tokens, Some(32000));
-        assert_eq!(resolve_effective_context_tokens(&m, Some("128K")), Some(128000));
-        assert_eq!(resolve_effective_context_tokens(&m, Some("999K")), Some(32000));
+        assert_eq!(
+            resolve_effective_context_tokens(&m, Some("128K")),
+            Some(128000)
+        );
+        assert_eq!(
+            resolve_effective_context_tokens(&m, Some("999K")),
+            Some(32000)
+        );
 
         // 预算优先级：override → defaultLength → 升序首项 → maxInputTokens。
         let window = m.context_window.as_ref();
@@ -951,10 +1021,7 @@ mod tests {
             resolve_effective_context_budget(Some(999999), window, Some(200000)),
             Some(32000)
         );
-        assert_eq!(
-            resolve_session_context_budget(None, &m),
-            Some(32000)
-        );
+        assert_eq!(resolve_session_context_budget(None, &m), Some(32000));
 
         // 只有 1 个候选时不可选，退到 maxInputTokens。
         let single = model(json!({
@@ -968,7 +1035,11 @@ mod tests {
         // 候选不足 2 个时 override/defaultLength 不算合法预算。
         let no_window = model(json!({"id": "m", "maxInputTokens": 64000}));
         assert_eq!(
-            resolve_effective_context_budget(Some(32000), no_window.context_window.as_ref(), no_window.max_input_tokens),
+            resolve_effective_context_budget(
+                Some(32000),
+                no_window.context_window.as_ref(),
+                no_window.max_input_tokens
+            ),
             Some(64000)
         );
         assert!(is_context_window_supported(&m, 128000));
@@ -978,10 +1049,22 @@ mod tests {
     #[test]
     fn context_length_labels_match_original_formatting() {
         assert_eq!(format_tokens_as_context_length(1000).as_deref(), Some("1K"));
-        assert_eq!(format_tokens_as_context_length(1500).as_deref(), Some("1.5K"));
-        assert_eq!(format_tokens_as_context_length(32000).as_deref(), Some("32K"));
-        assert_eq!(format_tokens_as_context_length(1_000_000).as_deref(), Some("1M"));
-        assert_eq!(format_tokens_as_context_length(2_500_000).as_deref(), Some("2.5M"));
+        assert_eq!(
+            format_tokens_as_context_length(1500).as_deref(),
+            Some("1.5K")
+        );
+        assert_eq!(
+            format_tokens_as_context_length(32000).as_deref(),
+            Some("32K")
+        );
+        assert_eq!(
+            format_tokens_as_context_length(1_000_000).as_deref(),
+            Some("1M")
+        );
+        assert_eq!(
+            format_tokens_as_context_length(2_500_000).as_deref(),
+            Some("2.5M")
+        );
         assert_eq!(format_tokens_as_context_length(999).as_deref(), Some("999"));
         assert_eq!(format_tokens_as_context_length(0), None);
     }
@@ -998,24 +1081,56 @@ mod tests {
         assert_eq!(validate_max_tokens("8192").status, MaxTokensStatus::Valid);
 
         // 模型配置优先，目录回退可关闭。
-        assert_eq!(get_max_output_tokens(Some(4096), Some(8192), true, None), Some(4096));
-        assert_eq!(get_max_output_tokens(None, Some(8192), true, None), Some(8192));
+        assert_eq!(
+            get_max_output_tokens(Some(4096), Some(8192), true, None),
+            Some(4096)
+        );
+        assert_eq!(
+            get_max_output_tokens(None, Some(8192), true, None),
+            Some(8192)
+        );
         assert_eq!(get_max_output_tokens(None, Some(8192), false, None), None);
         // 环境变量有效：有基础值取 min，无基础值直接用。
-        assert_eq!(get_max_output_tokens(Some(4096), None, false, Some("20000")), Some(4096));
-        assert_eq!(get_max_output_tokens(Some(64000), None, false, Some("30000")), Some(30000));
-        assert_eq!(get_max_output_tokens(None, None, false, Some("30000")), Some(30000));
+        assert_eq!(
+            get_max_output_tokens(Some(4096), None, false, Some("20000")),
+            Some(4096)
+        );
+        assert_eq!(
+            get_max_output_tokens(Some(64000), None, false, Some("30000")),
+            Some(30000)
+        );
+        assert_eq!(
+            get_max_output_tokens(None, None, false, Some("30000")),
+            Some(30000)
+        );
         // 环境变量超上限被截断到 100000，再与基础值取 min。
-        assert_eq!(get_max_output_tokens(Some(200000), None, false, Some("200000")), Some(100000));
+        assert_eq!(
+            get_max_output_tokens(Some(200000), None, false, Some("200000")),
+            Some(100000)
+        );
         // 环境变量无效则忽略，空字符串视为未设置。
-        assert_eq!(get_max_output_tokens(Some(4096), None, false, Some("abc")), Some(4096));
-        assert_eq!(get_max_output_tokens(Some(4096), None, false, Some("")), Some(4096));
+        assert_eq!(
+            get_max_output_tokens(Some(4096), None, false, Some("abc")),
+            Some(4096)
+        );
+        assert_eq!(
+            get_max_output_tokens(Some(4096), None, false, Some("")),
+            Some(4096)
+        );
     }
 
     #[test]
     fn overflow_risk_uses_input_plus_output_against_budget() {
-        assert!(is_context_window_overflow_risk(9000, Some(16000), Some(8000)));
-        assert!(!is_context_window_overflow_risk(7000, Some(16000), Some(8000)));
+        assert!(is_context_window_overflow_risk(
+            9000,
+            Some(16000),
+            Some(8000)
+        ));
+        assert!(!is_context_window_overflow_risk(
+            7000,
+            Some(16000),
+            Some(8000)
+        ));
         assert!(!is_context_window_overflow_risk(9000, None, Some(8000)));
         assert!(!is_context_window_overflow_risk(9000, Some(0), Some(8000)));
         assert!(!is_context_window_overflow_risk(9000, Some(16000), Some(0)));

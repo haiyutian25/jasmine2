@@ -10,7 +10,7 @@ pub use parser::SseParser;
 
 use crate::{TransportError, TransportResult};
 use bytes::Bytes;
-use futures_util::{stream, Stream, StreamExt};
+use futures_util::{Stream, StreamExt, stream};
 use std::collections::VecDeque;
 use std::pin::Pin;
 
@@ -27,11 +27,7 @@ where
     let state = (Box::pin(bytes), SseParser::new(), VecDeque::new());
     Box::pin(stream::unfold(
         state,
-        |(mut bytes, mut parser, mut queue): (
-            Pin<Box<S>>,
-            SseParser,
-            VecDeque<SseEvent>,
-        )| async move {
+        |(mut bytes, mut parser, mut queue): (Pin<Box<S>>, SseParser, VecDeque<SseEvent>)| async move {
             loop {
                 if let Some(event) = queue.pop_front() {
                     return Some((Ok(event), (bytes, parser, queue)));

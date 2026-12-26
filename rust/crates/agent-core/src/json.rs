@@ -54,6 +54,10 @@ impl fmt::Display for JsonError {
 
 impl std::error::Error for JsonError {}
 
+/// JSON 最大嵌套深度（与 serde_json 默认递归上限一致），防止不可信输入
+/// （如模型生成的工具参数）导致递归解析栈溢出。
+const MAX_JSON_DEPTH: usize = 128;
+
 impl Json {
     pub fn obj<const N: usize>(entries: [(&str, Json); N]) -> Json {
         Json::Object(
@@ -131,6 +135,7 @@ impl Json {
             input,
             bytes: input.as_bytes(),
             pos: 0,
+            depth: 0,
         };
         let value = parser.parse_value()?;
         parser.skip_ws();
@@ -206,6 +211,7 @@ struct Parser<'a> {
     input: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -230,6 +236,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<Json, JsonError> {
+        if self.depth >= MAX_JSON_DEPTH {
+            return Err(self.error("嵌套层级超过上限"));
+        }
+        self.depth += 1;
+        let result = self.parse_value_inner();
+        self.depth -= 1;
+        result
+    }
+
+    fn parse_value_inner(&mut self) -> Result<Json, JsonError> {
         self.skip_ws();
         match self.peek() {
             None => Err(self.error("意外结束")),
@@ -433,6 +449,17 @@ mod tests {
     fn parse_rejects_floats() {
         let error = Json::parse(r#"{"value": 1.5}"#).unwrap_err();
         assert!(error.message.contains("浮点"));
+    }
+
+    #[test]
+    fn parse_rejects_excessive_nesting_without_stack_overflow() {
+        let deep = format!("{}{}", "[".repeat(512), "]".repeat(512));
+        let error = Json::parse(&deep).unwrap_err();
+        assert!(error.message.contains("嵌套层级"));
+        let object_deep = format!("{}1{}", r#"{"a":"#.repeat(200), "}".repeat(200));
+        assert!(Json::parse(&object_deep).is_err());
+        let shallow = format!("{}{}", "[".repeat(64), "]".repeat(64));
+        assert!(Json::parse(&shallow).is_ok());
     }
 
     #[test]

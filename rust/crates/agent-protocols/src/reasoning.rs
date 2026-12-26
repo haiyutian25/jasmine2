@@ -4,13 +4,13 @@
 //! 默认 `high`。OpenAI 兼容格式写 `thinking.type` + `reasoning_effort`，Anthropic 格式写
 //! `thinking.type` + `output_config.effort`。其余协议/供应商按其对应字段注入。
 
-use agent_protocol::ProviderProtocol;
 use agent_models::{
     CustomModel, ThinkingOverrides, can_disable_thinking, clamp_effort_to_supported,
     fallback_reasoning_effort, resolve_default_effort, resolve_reasoning_settings,
     resolve_supported_efforts,
 };
-use serde_json::{json, Value};
+use agent_protocol::ProviderProtocol;
+use serde_json::{Value, json};
 
 /// 单个思考强度选项（value 为线上规范值，label 为中文展示名）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,12 +174,21 @@ pub fn table_for_model(
         return ReasoningEffortTable::empty(provider.id());
     }
     if let Some(supported) = resolve_supported_efforts(config) {
+        let allow_disable = can_disable_thinking(config);
+        let supported: Vec<String> = supported
+            .into_iter()
+            .filter(|value| value != "none" || allow_disable)
+            .collect();
+        if supported.is_empty() {
+            return ReasoningEffortTable::empty(provider.id());
+        }
         let options: Vec<ReasoningEffortOption> = supported
             .iter()
             .map(|value| ReasoningEffortOption::new(value, value))
             .collect();
         let default_value = resolve_default_effort(config)
             .and_then(|value| clamp_effort_to_supported(Some(&value), Some(&supported)))
+            .filter(|value| value != "none" || allow_disable)
             .unwrap_or_else(|| fallback_reasoning_effort(config));
         return ReasoningEffortTable {
             provider: base.provider,
@@ -200,9 +209,7 @@ pub fn table_for_model(
                 .iter()
                 .map(|option| option.value.clone())
                 .collect();
-            if let Some(clamped) =
-                clamp_effort_to_supported(Some(&default_effort), Some(&values))
-            {
+            if let Some(clamped) = clamp_effort_to_supported(Some(&default_effort), Some(&values)) {
                 if table.contains(&clamped) {
                     table.default_value = clamped;
                 }
@@ -273,10 +280,7 @@ pub fn apply_reasoning(
             body["output_config"] = json!({"effort": canonical});
         }
         ReasoningProvider::Gemini => {
-            if !body
-                .get("generationConfig")
-                .is_some_and(Value::is_object)
-            {
+            if !body.get("generationConfig").is_some_and(Value::is_object) {
                 body["generationConfig"] = json!({});
             }
             body["generationConfig"]["thinkingConfig"] = json!({"thinkingLevel": canonical});
@@ -395,7 +399,11 @@ mod tests {
         let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, vec!["none", "low", "high", "max"]);
         // 仅凭模型名也能识别 DeepSeek。
-        let by_model = table_for("anthropic", "https://gateway.example.com", "deepseek-v4-pro");
+        let by_model = table_for(
+            "anthropic",
+            "https://gateway.example.com",
+            "deepseek-v4-pro",
+        );
         assert_eq!(by_model.provider, "deepseek");
         assert_eq!(by_model.options.len(), 4);
     }
@@ -537,6 +545,64 @@ mod tests {
         let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
         assert_eq!(values, vec!["low", "high", "max"]);
         assert_eq!(table.default_value, "high");
+    }
+
+    #[test]
+    fn table_for_model_keeps_explicit_none_only_when_thinking_can_be_disabled() {
+        let toggle = custom_model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "reasoning": {
+                "defaultEffort": "low",
+                "supportedEfforts": ["none", "low", "high", "max"],
+                "canDisableThinking": true
+            }
+        }));
+        let table = table_for_model(
+            "openai",
+            "https://gateway.example.com/v1",
+            "m",
+            Some(&toggle),
+        );
+        let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["none", "low", "high", "max"]);
+        assert_eq!(table.default_value, "low");
+
+        // onlyReasoning 强制思考：过滤 none，默认档位回退到有效档位。
+        let forced = custom_model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "onlyReasoning": true,
+            "reasoning": {
+                "defaultEffort": "none",
+                "supportedEfforts": ["none", "low", "high"]
+            }
+        }));
+        let table = table_for_model(
+            "openai",
+            "https://gateway.example.com/v1",
+            "m",
+            Some(&forced),
+        );
+        let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["low", "high"]);
+        assert_eq!(table.default_value, "low");
+
+        // 仅配置 none 且不可关闭思考：不提供档位。
+        let none_only = custom_model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "onlyReasoning": true,
+            "reasoning": {"supportedEfforts": ["none"]}
+        }));
+        let table = table_for_model(
+            "openai",
+            "https://gateway.example.com/v1",
+            "m",
+            Some(&none_only),
+        );
+        assert!(table.options.is_empty());
+        assert!(table.default_value.is_empty());
     }
 
     #[test]

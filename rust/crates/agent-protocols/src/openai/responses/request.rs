@@ -1,7 +1,7 @@
 //! 请求体构造：Responses API 用 `input` 承载对话，和 Chat 的 `messages` 不同。
 
 use agent_protocol::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// 组装 `/responses` 的请求体。
 pub fn build_body(

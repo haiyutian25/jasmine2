@@ -168,7 +168,8 @@ fn assemble_err(input: &AssemblyInput) -> Vec<agent_core::AssemblyError> {
 
 #[test]
 fn default_combination_assembles_with_expected_sections_and_permissions() {
-    let preset = "modules = [\"loop-react\", \"model-chat\", \"tool-file\"]\ndescription = \"默认组合\"\n";
+    let preset =
+        "modules = [\"loop-react\", \"model-chat\", \"tool-file\"]\ndescription = \"默认组合\"\n";
     let artifact = assemble(&default_input(default_modules(), preset)).unwrap();
     assert_eq!(
         artifact

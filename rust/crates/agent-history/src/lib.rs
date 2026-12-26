@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_TITLE: &str = "新对话";
 
@@ -209,11 +209,7 @@ impl ConversationStore {
     }
 
     /// 追加一条持久化的 context-usage 历史事实（对应 publishTurnUsageByCategory）。
-    pub fn append_context_usage(
-        &self,
-        id: &str,
-        fact: ContextUsageFact,
-    ) -> Result<(), String> {
+    pub fn append_context_usage(&self, id: &str, fact: ContextUsageFact) -> Result<(), String> {
         if !is_valid_id(id) {
             return Err(format!("非法的会话 ID：{id}"));
         }
@@ -269,18 +265,40 @@ impl From<StoredConversation> for Conversation {
 }
 
 fn write_stored(path: &Path, stored: &StoredConversation) -> Result<(), String> {
-    let encoded = serde_json::to_string(stored)
-        .map_err(|error| format!("序列化会话失败：{error}"))?;
+    let encoded =
+        serde_json::to_string(stored).map_err(|error| format!("序列化会话失败：{error}"))?;
+    write_atomic(path, encoded.as_bytes())
+        .map_err(|error| format!("保存会话失败 {}：{error}", path.display()))
+}
+
+/// 写临时文件后原子替换目标文件；Windows 上 `rename` 不能覆盖已存在文件，
+/// 因此先备份旧文件再替换，失败时回滚旧文件，避免中途崩溃/失败丢失数据。
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path = path.with_extension("json.tmp");
-    fs::write(&tmp_path, encoded)
-        .map_err(|error| format!("写入会话失败 {}：{error}", tmp_path.display()))?;
-    if path.exists() {
-        fs::remove_file(path)
-            .map_err(|error| format!("替换会话失败 {}：{error}", path.display()))?;
+    fs::write(&tmp_path, bytes)?;
+    match fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            if !path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(first_error);
+            }
+            let backup_path = path.with_extension("json.bak");
+            let _ = fs::remove_file(&backup_path);
+            fs::rename(path, &backup_path)?;
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup_path);
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = fs::rename(&backup_path, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    Err(error)
+                }
+            }
+        }
     }
-    fs::rename(&tmp_path, path)
-        .map_err(|error| format!("保存会话失败 {}：{error}", path.display()))?;
-    Ok(())
 }
 
 fn read_conversation_file(path: &Path) -> Option<StoredConversation> {
@@ -387,7 +405,11 @@ mod tests {
     fn rejects_path_traversal_ids() {
         let dir = temp_dir();
         let store = ConversationStore::new(dir.clone()).unwrap();
-        assert!(store.save_messages("../evil", vec![Message::user("x")]).is_err());
+        assert!(
+            store
+                .save_messages("../evil", vec![Message::user("x")])
+                .is_err()
+        );
         assert!(store.load("../evil").is_none());
         assert!(!store.delete("../evil"));
         let _ = fs::remove_dir_all(dir);
@@ -450,6 +472,53 @@ mod tests {
             .unwrap();
         assert_eq!(first.created_at_ms, second.created_at_ms);
         assert!(second.updated_at_ms >= first.updated_at_ms);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn context_usage_facts_persist_and_survive_message_saves() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.reserve().id;
+        let fact = ContextUsageFact {
+            id: "context-usage-1".to_string(),
+            parent_id: None,
+            timestamp: 10,
+            context_tokens: 120,
+            usage_by_category: UsageByCategory {
+                system_prompt: 10,
+                conversation: 50,
+                tools: 60,
+                mcp: 0,
+                skills: 0,
+                version: 1,
+            },
+        };
+        assert!(
+            store.append_context_usage(&id, fact.clone()).is_err(),
+            "尚未物化的草稿会话不能追加 context-usage 事实"
+        );
+        store
+            .save_messages(&id, vec![Message::user("你好")])
+            .unwrap();
+        store.append_context_usage(&id, fact.clone()).unwrap();
+        assert_eq!(store.load_context_usage(&id), Some(vec![fact.clone()]));
+        let saved = store
+            .save_messages(&id, vec![Message::user("你好"), Message::assistant("回答")])
+            .unwrap();
+        assert_eq!(saved.context_usage, vec![fact.clone()]);
+        assert_eq!(store.load(&id).unwrap().context_usage, vec![fact]);
+
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.ends_with(".tmp") || name.ends_with(".bak"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "原子写入后不得残留临时文件：{leftovers:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

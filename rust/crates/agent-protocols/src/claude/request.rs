@@ -6,7 +6,7 @@
 
 use crate::join_url;
 use agent_protocol::{Message, Role};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// Anthropic 需要的固定头（`x-api-key` 由调用方按密钥填）。
 pub const HEADERS: &[(&str, &str)] = &[
@@ -48,7 +48,13 @@ pub fn build_body_with_tools(
     tools: &[ToolDefinition],
 ) -> Value {
     build_body_with_tools_and_reasoning(
-        model, messages, max_tokens, temperature, stream, tools, false,
+        model,
+        messages,
+        max_tokens,
+        temperature,
+        stream,
+        tools,
+        false,
     )
 }
 

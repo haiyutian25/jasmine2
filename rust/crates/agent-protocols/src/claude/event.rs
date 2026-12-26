@@ -16,7 +16,8 @@ impl ClaudeStreamEvent {
     pub fn text(&self) -> Option<&str> {
         match &self.inner {
             StreamEvent::ContentBlockDelta { delta }
-                if delta.kind == "text_delta" && !delta.text.as_deref().unwrap_or("").is_empty() =>
+                if delta.kind == "text_delta"
+                    && !delta.text.as_deref().unwrap_or("").is_empty() =>
             {
                 delta.text.as_deref()
             }
@@ -55,11 +56,10 @@ impl ClaudeStreamEvent {
     /// 工具参数增量（`input_json_delta` 的 `partial_json`）。
     pub fn tool_json_delta(&self) -> Option<&str> {
         match &self.inner {
-            StreamEvent::ContentBlockDelta { delta }
-                if delta.kind == "input_json_delta" =>
-            {
-                delta.partial_json.as_deref().filter(|text| !text.is_empty())
-            }
+            StreamEvent::ContentBlockDelta { delta } if delta.kind == "input_json_delta" => delta
+                .partial_json
+                .as_deref()
+                .filter(|text| !text.is_empty()),
             _ => None,
         }
     }
@@ -73,12 +73,14 @@ impl ClaudeStreamEvent {
     /// 缺的那一半是 0，由调用方按字段取最大值合并。
     pub fn usage(&self) -> Option<ClaudeUsage> {
         match &self.inner {
-            StreamEvent::MessageStart { message } => message.usage.as_ref().map(|usage| ClaudeUsage {
-                input_tokens: usage.input_tokens,
-                output_tokens: usage.output_tokens,
-                cache_read_input_tokens: usage.cache_read_input_tokens,
-                cache_creation_input_tokens: usage.cache_creation_input_tokens,
-            }),
+            StreamEvent::MessageStart { message } => {
+                message.usage.as_ref().map(|usage| ClaudeUsage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_read_input_tokens: usage.cache_read_input_tokens,
+                    cache_creation_input_tokens: usage.cache_creation_input_tokens,
+                })
+            }
             StreamEvent::MessageDelta { usage, .. } => usage.as_ref().map(|usage| ClaudeUsage {
                 input_tokens: usage.input_tokens,
                 output_tokens: usage.output_tokens,
@@ -96,12 +98,9 @@ impl ClaudeStreamEvent {
 
     pub fn failure(&self) -> Option<String> {
         match &self.inner {
-            StreamEvent::Error { error } => Some(
-                error
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "error".to_owned()),
-            ),
+            StreamEvent::Error { error } => {
+                Some(error.message.clone().unwrap_or_else(|| "error".to_owned()))
+            }
             _ => None,
         }
     }
@@ -117,7 +116,9 @@ impl ClaudeStreamEvent {
     /// `message_delta` 给出的结束原因（`end_turn` / `max_tokens` / `refusal` 等）。
     pub fn stop_reason(&self) -> Option<&str> {
         match &self.inner {
-            StreamEvent::MessageDelta { delta: Some(delta), .. } => delta.stop_reason.as_deref(),
+            StreamEvent::MessageDelta {
+                delta: Some(delta), ..
+            } => delta.stop_reason.as_deref(),
             _ => None,
         }
     }

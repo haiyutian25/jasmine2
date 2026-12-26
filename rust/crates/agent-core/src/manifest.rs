@@ -543,8 +543,12 @@ fn read_model_config(
             let mut result = Vec::new();
             for item in items {
                 match item {
-                    toml::Value::String(text) if !text.trim().is_empty() => result.push(text.clone()),
-                    toml::Value::String(_) => errors.push("model.protocols 不能包含空字符串".to_string()),
+                    toml::Value::String(text) if !text.trim().is_empty() => {
+                        result.push(text.clone())
+                    }
+                    toml::Value::String(_) => {
+                        errors.push("model.protocols 不能包含空字符串".to_string())
+                    }
                     _ => errors.push("model.protocols 的元素必须是字符串".to_string()),
                 }
             }
@@ -592,14 +596,17 @@ fn read_model_config(
         supports_function_calling,
         supports_streaming,
     ) {
-        (Some(protocols), Some(credential), Some(supports_function_calling), Some(supports_streaming)) => {
-            Some(ModelConfig {
-                protocols,
-                credential,
-                supports_function_calling,
-                supports_streaming,
-            })
-        }
+        (
+            Some(protocols),
+            Some(credential),
+            Some(supports_function_calling),
+            Some(supports_streaming),
+        ) => Some(ModelConfig {
+            protocols,
+            credential,
+            supports_function_calling,
+            supports_streaming,
+        }),
         _ => None,
     }
 }
@@ -821,7 +828,11 @@ supports_streaming = true
         .unwrap();
         assert_eq!(
             model_manifest.model_config.unwrap().protocols,
-            vec!["openai".to_string(), "anthropic".to_string(), "gemini".to_string()]
+            vec![
+                "openai".to_string(),
+                "anthropic".to_string(),
+                "gemini".to_string()
+            ]
         );
     }
 }

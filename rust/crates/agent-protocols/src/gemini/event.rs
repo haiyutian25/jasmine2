@@ -43,10 +43,7 @@ impl GeminiStreamEvent {
             .filter_map(|part| part.function_call.as_ref())
             .filter_map(|call| {
                 let name = call.name.clone().filter(|name| !name.is_empty())?;
-                let args = call
-                    .args
-                    .clone()
-                    .unwrap_or_else(|| serde_json::json!({}));
+                let args = call.args.clone().unwrap_or_else(|| serde_json::json!({}));
                 Some(GeminiFunctionCall {
                     id: call.id.clone(),
                     name,

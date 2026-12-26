@@ -62,7 +62,10 @@ pub fn turn_usage_snapshot_event(
         serde_json::to_value(snapshot.usage_by_category).unwrap_or(Value::Null),
     );
     let mut origin = Map::new();
-    origin.insert("requestId".to_string(), Value::String(request_id.to_string()));
+    origin.insert(
+        "requestId".to_string(),
+        Value::String(request_id.to_string()),
+    );
     origin.insert(
         "rootRequestId".to_string(),
         Value::String(request_id.to_string()),
@@ -109,10 +112,7 @@ pub fn turn_usage_snapshot_item_with_id(
     if let Some(parent_id) = parent_id {
         object.insert("parentId".to_string(), Value::String(parent_id.to_string()));
     }
-    object.insert(
-        "timestamp".to_string(),
-        Value::Number(timestamp_ms.into()),
-    );
+    object.insert("timestamp".to_string(), Value::Number(timestamp_ms.into()));
     object.insert(
         "contextTokens".to_string(),
         Value::Number(snapshot.context_tokens.into()),

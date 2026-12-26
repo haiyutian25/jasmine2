@@ -10,17 +10,17 @@ use agent_models::{
     local_custom_models_file_path, strip_custom_local_model_prefix,
 };
 use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
+use agent_runtime::{
+    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
+    check_session_ready, run_session_with_history_persisting, verify_artifact,
+};
+use agent_transport::{HttpClient, HttpConfig};
 use agent_usage::{
     ContextUsageSnapshot, UsageByCategory, UsageCache, UsageUpdate, build_turn_usage_snapshot,
     compute_usage_by_category, create_incremental_usage_by_category_cache,
     measure_incremental_usage_by_category, runtime_messages_to_history_items,
     to_context_usage_snapshot, tool_specs_to_values,
 };
-use agent_runtime::{
-    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
-    check_session_ready, run_session_with_history_persisting, verify_artifact,
-};
-use agent_transport::{HttpClient, HttpConfig};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::PathBuf;
@@ -298,8 +298,7 @@ impl SessionListener for FfiListenerAdapter {
     }
 
     fn on_retry(&self, attempt: u32, delay_ms: u64, layer: &str) {
-        self.listener
-            .on_retry(attempt, delay_ms, layer.to_string());
+        self.listener.on_retry(attempt, delay_ms, layer.to_string());
     }
 }
 
@@ -444,14 +443,20 @@ impl AgentRuntime {
 
     /// 读取一个历史会话的完整消息。
     pub fn get_conversation(&self, id: String) -> Option<FfiConversation> {
-        self.store
-            .load(&id)
-            .map(conversation_to_ffi)
+        self.store.load(&id).map(conversation_to_ffi)
     }
 
-    /// 删除一个历史会话。
+    /// 删除一个历史会话（同时清除该会话的上下文用量缓存）。
     pub fn delete_conversation(&self, id: String) -> bool {
-        self.store.delete(&id)
+        let removed = self.store.delete(&id);
+        {
+            let mut cache = self
+                .usage_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.clear(Some(&id));
+        }
+        removed
     }
 
     /// 预分配一个草稿会话（对齐 codex `thread/start` 的延迟物化）：
@@ -560,11 +565,7 @@ impl AgentRuntime {
         context_length: Option<String>,
     ) -> FfiModelSettings {
         let clean_model = strip_custom_local_model_prefix(model.trim());
-        let config = self
-            .custom_models
-            .find_model(clean_model)
-            .ok()
-            .flatten();
+        let config = self.custom_models.find_model(clean_model).ok().flatten();
         let provider = agent_protocols::reasoning::table_for_model(
             &protocol,
             &base_url,
@@ -616,11 +617,8 @@ impl AgentRuntime {
         } else {
             agent_models::ThinkingOverrides::default()
         };
-        let runtime = agent_models::resolve_model_settings(
-            &config,
-            &overrides,
-            context_length.as_deref(),
-        );
+        let runtime =
+            agent_models::resolve_model_settings(&config, &overrides, context_length.as_deref());
         let image_input_mode = match agent_models::get_image_input_mode(Some(&config)) {
             agent_models::ImageInputMode::Omit => "omit",
             agent_models::ImageInputMode::Direct => "direct",
@@ -788,13 +786,13 @@ impl AgentRuntime {
             tool_timeout_ms: None,
         };
         let model_id = strip_custom_local_model_prefix(runtime_config.model.trim()).to_string();
-        let model_config = self
-            .custom_models
-            .find_model(&model_id)
-            .map_err(|error| AgentFfiError::Session {
-                code: "E_MODEL_CONFIG".to_string(),
-                detail: error.to_string(),
-            })?;
+        let model_config =
+            self.custom_models
+                .find_model(&model_id)
+                .map_err(|error| AgentFfiError::Session {
+                    code: "E_MODEL_CONFIG".to_string(),
+                    detail: error.to_string(),
+                })?;
         if let Some(config) = &model_config {
             if let Some(url) = config
                 .url
@@ -909,8 +907,11 @@ impl AgentRuntime {
             if let Some(latest) = outcome.latest_usage {
                 let used = latest.prompt_tokens as i64;
                 let history_items = runtime_messages_to_history_items(&outcome.messages);
-                let category =
-                    measure_incremental_usage_by_category(&mut incremental_cache, &history_items, used);
+                let category = measure_incremental_usage_by_category(
+                    &mut incremental_cache,
+                    &history_items,
+                    used,
+                );
                 let context_size = runtime_config
                     .model_config
                     .as_ref()
@@ -989,8 +990,7 @@ fn message_to_ffi(message: agent_protocol::Message) -> FfiMessage {
 }
 
 fn local_custom_models_to_ffi(response: LocalCustomModels) -> FfiLocalCustomModels {
-    let models_json = serde_json::to_string(&response.models)
-        .unwrap_or_else(|_| "[]".to_string());
+    let models_json = serde_json::to_string(&response.models).unwrap_or_else(|_| "[]".to_string());
     FfiLocalCustomModels {
         models_json,
         available_models: response.available_models.unwrap_or_default(),
@@ -1182,19 +1182,16 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "agent-ffi-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("agent-ffi-{tag}-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
     #[test]
     fn embedded_artifact_verifies_and_round_trips() {
-        let runtime =
-            AgentRuntime::new(temp_storage("embedded").to_string_lossy().to_string())
-                .expect("内嵌产物必须通过初始化校验");
+        let runtime = AgentRuntime::new(temp_storage("embedded").to_string_lossy().to_string())
+            .expect("内嵌产物必须通过初始化校验");
         let artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
         assert_eq!(
             artifact.canonical_bytes(),
@@ -1275,7 +1272,10 @@ mod tests {
                 .iter()
                 .any(|module| module.id == "model-chat")
         );
-        assert!(artifact.model_decl.is_some(), "默认组合包含 Model 模块以提供对话能力");
+        assert!(
+            artifact.model_decl.is_some(),
+            "默认组合包含 Model 模块以提供对话能力"
+        );
         for tool in &artifact.tools {
             assert!(registry.handler(&tool.name).is_some());
         }
@@ -1299,7 +1299,11 @@ mod tests {
         assert!(preview.has_model);
         assert_eq!(
             preview.model_protocols,
-            vec!["openai".to_string(), "anthropic".to_string(), "gemini".to_string()]
+            vec![
+                "openai".to_string(),
+                "anthropic".to_string(),
+                "gemini".to_string()
+            ]
         );
         assert!(preview.token_estimate > 0);
 
@@ -1307,9 +1311,11 @@ mod tests {
         let mut no_model_artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
         no_model_artifact.model_decl = None;
         let no_model_artifact = no_model_artifact.finalize();
-        let no_model_runtime =
-            AgentRuntime::from_bytes(&no_model_artifact.canonical_bytes(), temp_storage("nomodel"))
-                .unwrap();
+        let no_model_runtime = AgentRuntime::from_bytes(
+            &no_model_artifact.canonical_bytes(),
+            temp_storage("nomodel"),
+        )
+        .unwrap();
         let listener = Arc::new(NoopListener);
         let request = SessionRequest {
             prompt: "你好".to_string(),
@@ -1351,6 +1357,7 @@ mod tests {
     }
 
     #[derive(Debug)]
+    #[allow(dead_code)]
     enum SessionEvent {
         Delta(FfiDeltaKind, String),
         ToolCall(String, String),
@@ -1436,7 +1443,9 @@ mod tests {
             model: "demo".to_string(),
             reasoning_effort: None,
         };
-        let error = match runtime.start_session(request(Some("missing_conv".to_string())), listener.clone()) {
+        let error = match runtime
+            .start_session(request(Some("missing_conv".to_string())), listener.clone())
+        {
             Ok(_) => panic!("不存在的会话 ID 必须拒绝，不能悄悄新建"),
             Err(error) => error,
         };
@@ -1484,7 +1493,9 @@ mod tests {
         let storage = temp_storage("custom-models");
         let runtime = AgentRuntime::new(storage.to_string_lossy().to_string()).unwrap();
         let path = runtime.local_custom_models_path();
-        assert!(path.ends_with(".codebuddy\\models.json") || path.ends_with(".codebuddy/models.json"));
+        assert!(
+            path.ends_with(".codebuddy\\models.json") || path.ends_with(".codebuddy/models.json")
+        );
         assert!(runtime.list_local_custom_models().unwrap().models_json == "[]");
 
         let saved = runtime
@@ -1578,9 +1589,92 @@ mod tests {
     }
 
     #[test]
-    fn ffi_usage_by_category_rule_and_validation() {
-        let runtime = AgentRuntime::new(temp_storage("usage-api").to_string_lossy().to_string())
+    fn deleting_conversation_clears_context_usage_cache() {
+        let runtime =
+            AgentRuntime::new(temp_storage("delete-usage").to_string_lossy().to_string()).unwrap();
+        let created = runtime.create_conversation();
+        runtime
+            .store
+            .save_messages(&created.id, vec![agent_protocol::Message::user("你好")])
             .unwrap();
+        {
+            let mut cache = runtime
+                .usage_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.update(
+                &created.id,
+                &UsageUpdate {
+                    input_tokens: Some(120),
+                    output_tokens: Some(0),
+                    last_tokens: Some(120),
+                    context_size: Some(128_000),
+                    usage_by_category: Some(UsageByCategory {
+                        system_prompt: 10,
+                        conversation: 50,
+                        tools: 60,
+                        mcp: 0,
+                        skills: 0,
+                        version: 1,
+                    }),
+                    ..Default::default()
+                },
+                1,
+            );
+        }
+        assert!(runtime.get_context_usage(created.id.clone()).is_some());
+        assert!(runtime.delete_conversation(created.id.clone()));
+        assert!(
+            runtime.get_context_usage(created.id.clone()).is_none(),
+            "删除会话后不得再返回该会话的上下文用量快照"
+        );
+        assert!(runtime.store.load(&created.id).is_none());
+    }
+
+    #[test]
+    fn reasoning_effort_table_keeps_explicit_none_for_configurable_models() {
+        let runtime =
+            AgentRuntime::new(temp_storage("effort-none").to_string_lossy().to_string()).unwrap();
+        runtime
+            .save_local_custom_model(
+                serde_json::json!({
+                    "id": "none-model",
+                    "supportsReasoning": true,
+                    "reasoning": {
+                        "defaultEffort": "low",
+                        "supportedEfforts": ["none", "low", "high", "max"],
+                        "canDisableThinking": true
+                    }
+                })
+                .to_string(),
+                None,
+                None,
+            )
+            .unwrap();
+        let table = runtime.reasoning_effort_table(
+            "openai".to_string(),
+            "https://api.deepseek.com".to_string(),
+            "none-model".to_string(),
+        );
+        let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["none", "low", "high", "max"]);
+        assert_eq!(table.default_value, "low");
+
+        let settings = runtime.model_runtime_settings(
+            "openai".to_string(),
+            "https://api.deepseek.com".to_string(),
+            "none-model".to_string(),
+            Some("none".to_string()),
+            None,
+        );
+        assert!(!settings.is_thinking);
+        assert_eq!(settings.reasoning_effort, None);
+    }
+
+    #[test]
+    fn ffi_usage_by_category_rule_and_validation() {
+        let runtime =
+            AgentRuntime::new(temp_storage("usage-api").to_string_lossy().to_string()).unwrap();
         let usage = runtime
             .compute_usage_by_category(
                 "系统提示".to_string(),
@@ -1703,7 +1797,11 @@ mod tests {
                 termination: "无工具调用时结束".to_string(),
             },
             model_decl: Some(ModelDeclaration {
-                protocols: vec!["openai".to_string(), "anthropic".to_string(), "gemini".to_string()],
+                protocols: vec![
+                    "openai".to_string(),
+                    "anthropic".to_string(),
+                    "gemini".to_string(),
+                ],
                 credential: "api_key".to_string(),
                 supports_function_calling: true,
                 supports_streaming: true,
@@ -1763,18 +1861,14 @@ mod tests {
             )),
             "思考增量必须单独回传：{events:?}"
         );
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "我先调用回显工具"
-            ))
-        );
-        assert!(
-            events.iter().any(|event| matches!(
-                event,
-                SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "回显完成"
-            ))
-        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "我先调用回显工具"
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "回显完成"
+        )));
         assert!(
             events
                 .iter()
@@ -1824,8 +1918,7 @@ mod tests {
             "不应再拼接历史字符串"
         );
         assert!(
-            captured[1]
-                .contains("[tool_result untrusted=\\\"true\\\" source=\\\"tool:echo\\\"]")
+            captured[1].contains("[tool_result untrusted=\\\"true\\\" source=\\\"tool:echo\\\"]")
         );
         assert!(captured[1].contains("hello tool"));
         drop(captured);
@@ -1842,17 +1935,26 @@ mod tests {
             stored.messages
         );
         assert!(
-            stored.messages.iter().any(|message| message.role == FfiRole::Assistant && message.content == "回显完成"),
+            stored
+                .messages
+                .iter()
+                .any(|message| message.role == FfiRole::Assistant && message.content == "回显完成"),
             "助手最终回答必须持久化：{:?}",
             stored.messages
         );
         assert!(
-            stored.messages.iter().any(|message| !message.tool_calls.is_empty()),
+            stored
+                .messages
+                .iter()
+                .any(|message| !message.tool_calls.is_empty()),
             "助手 tool_calls 必须持久化：{:?}",
             stored.messages
         );
         assert!(
-            stored.messages.iter().any(|message| message.role == FfiRole::Tool),
+            stored
+                .messages
+                .iter()
+                .any(|message| message.role == FfiRole::Tool),
             "工具结果必须持久化：{:?}",
             stored.messages
         );
@@ -1874,7 +1976,11 @@ mod tests {
         let category = snapshot.usage_by_category.expect("应包含 usageByCategory");
         assert_eq!(category.version, 1);
         assert_eq!(
-            category.system_prompt + category.conversation + category.tools + category.mcp + category.skills,
+            category.system_prompt
+                + category.conversation
+                + category.tools
+                + category.mcp
+                + category.skills,
             10
         );
         let persisted = runtime

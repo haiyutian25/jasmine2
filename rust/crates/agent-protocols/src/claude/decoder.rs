@@ -47,7 +47,9 @@ mod tests {
 
     #[test]
     fn message_stop_finishes() {
-        let stop = decode(&event(r#"{"type":"message_stop"}"#)).unwrap().unwrap();
+        let stop = decode(&event(r#"{"type":"message_stop"}"#))
+            .unwrap()
+            .unwrap();
         assert!(stop.is_finished());
     }
 

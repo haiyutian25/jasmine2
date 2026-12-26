@@ -66,11 +66,10 @@ impl ProviderError {
             | ProviderError::RateLimitExceeded { .. }
             | ProviderError::Transport(_) => RetryPolicy::Backoff,
             ProviderError::ServerOverloaded { .. } => RetryPolicy::ServerDirected,
-            ProviderError::Http { status, .. }
-                if matches!(status, 429 | 500..=599) =>
-            {
-                RetryPolicy::Backoff
-            }
+            ProviderError::Http {
+                status: 429 | 500..=599,
+                ..
+            } => RetryPolicy::Backoff,
             ProviderError::Config(_)
             | ProviderError::Http { .. }
             | ProviderError::ContextWindowExceeded(_)

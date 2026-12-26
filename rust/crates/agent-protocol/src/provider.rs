@@ -55,8 +55,14 @@ mod tests {
 
     #[test]
     fn parse_tolerates_case_and_padding() {
-        assert_eq!(ProviderProtocol::parse(" Gemini "), Some(ProviderProtocol::Gemini));
-        assert_eq!(ProviderProtocol::parse("OPENAI"), Some(ProviderProtocol::OpenAi));
+        assert_eq!(
+            ProviderProtocol::parse(" Gemini "),
+            Some(ProviderProtocol::Gemini)
+        );
+        assert_eq!(
+            ProviderProtocol::parse("OPENAI"),
+            Some(ProviderProtocol::OpenAi)
+        );
         assert_eq!(ProviderProtocol::parse("azure"), None);
     }
 }

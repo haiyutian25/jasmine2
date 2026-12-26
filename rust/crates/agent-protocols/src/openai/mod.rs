@@ -54,10 +54,7 @@ mod tests {
         for api in [OpenAiApi::ChatCompletions, OpenAiApi::Responses] {
             assert_eq!(OpenAiApi::parse(api.as_str()), Some(api));
         }
-        assert_eq!(
-            OpenAiApi::parse("chat"),
-            Some(OpenAiApi::ChatCompletions)
-        );
+        assert_eq!(OpenAiApi::parse("chat"), Some(OpenAiApi::ChatCompletions));
         assert_eq!(OpenAiApi::parse("unknown"), None);
     }
 

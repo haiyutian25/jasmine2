@@ -136,7 +136,10 @@ pub fn parse_retry_after_ms(value: &str) -> Option<u64> {
         return None;
     }
     if trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
-        return trimmed.parse::<u64>().ok().map(|secs| secs.saturating_mul(1000));
+        return trimmed
+            .parse::<u64>()
+            .ok()
+            .map(|secs| secs.saturating_mul(1000));
     }
     let target = parse_http_date(trimmed)?;
     let now = std::time::SystemTime::now()
@@ -193,20 +196,17 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let year_of_era = year - era * 400;
     let month = i64::from(month);
     let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
-    let day_of_era =
-        year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     era * 146_097 + day_of_era - 719_468
 }
 
 fn to_header_map(headers: &[(&str, &str)]) -> TransportResult<HeaderMap> {
     let mut map = HeaderMap::with_capacity(headers.len());
     for (name, value) in headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
-            TransportError::Sse(format!("非法请求头名 {name}：{error}"))
-        })?;
-        let value = HeaderValue::from_str(value).map_err(|error| {
-            TransportError::Sse(format!("非法请求头值 {name}：{error}"))
-        })?;
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| TransportError::Sse(format!("非法请求头名 {name}：{error}")))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|error| TransportError::Sse(format!("非法请求头值 {name}：{error}")))?;
         map.insert(name, value);
     }
     Ok(map)
@@ -222,8 +222,14 @@ mod tests {
         assert_eq!(parse_retry_after_ms(" 0 "), Some(0));
         assert_eq!(parse_retry_after_ms(""), None);
         // 过去的 HTTP-date 表示立即可重试。
-        assert_eq!(parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), Some(0));
+        assert_eq!(
+            parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"),
+            Some(0)
+        );
         assert_eq!(parse_retry_after_ms("not a date"), None);
-        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(
+            parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
     }
 }

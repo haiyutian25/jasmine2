@@ -1,10 +1,10 @@
 //! 会话执行：ReAct 循环、工具调度、参数校验、能力推导与权限强制、取消、输出隔离与截断。
 
+use crate::provider::{ChatRequest, ChatSink, ModelError, ModelProvider};
 use crate::registry::ToolRegistry;
 use agent_core::artifact::FORMAT_VERSION;
 use agent_core::capability::permissions_allow;
 use agent_core::schema::validate_instance;
-use crate::provider::{ChatRequest, ChatSink, ModelError, ModelProvider};
 use agent_core::tool::{ToolContext, ToolError, ToolHandler, ToolOutput};
 use agent_core::{Artifact, CancelToken, Json};
 use agent_protocol::{
@@ -211,7 +211,14 @@ pub fn run_session(
     cancel: &CancelToken,
 ) -> Result<(), RuntimeError> {
     run_session_with_observer(
-        artifact, registry, provider, config, user_prompt, listener, None, cancel,
+        artifact,
+        registry,
+        provider,
+        config,
+        user_prompt,
+        listener,
+        None,
+        cancel,
     )
 }
 
@@ -265,7 +272,15 @@ pub fn run_session_with_history(
     cancel: &CancelToken,
 ) -> Result<(), RuntimeError> {
     run_session_with_history_collect(
-        artifact, registry, provider, config, history, user_prompt, listener, observer, cancel,
+        artifact,
+        registry,
+        provider,
+        config,
+        history,
+        user_prompt,
+        listener,
+        observer,
+        cancel,
     )
     .result
 }
@@ -404,7 +419,10 @@ fn run_session_with_history_inner(
             latency_ms,
             first_token_ms: first_token_ms.get(),
             prompt_tokens: accum.usage.map(|usage| usage.prompt_tokens).unwrap_or(0),
-            completion_tokens: accum.usage.map(|usage| usage.completion_tokens).unwrap_or(0),
+            completion_tokens: accum
+                .usage
+                .map(|usage| usage.completion_tokens)
+                .unwrap_or(0),
             cached_prompt_tokens: accum
                 .usage
                 .map(|usage| usage.cached_prompt_tokens)
@@ -561,9 +579,15 @@ fn execute_session(
             listener.on_tool_call(&call.name, &call.arguments);
         }
         // 同一轮多个工具调用并行执行；结果按调用顺序回灌上下文并回调监听器。
-        let outcomes = execute_tool_calls(artifact, registry, &response.tool_calls, cancel, tool_timeout)
-            .map_err(Failure::runtime)?;
-        for (call, outcome) in response.tool_calls.iter().zip(outcomes.into_iter()) {
+        let outcomes = execute_tool_calls(
+            artifact,
+            registry,
+            &response.tool_calls,
+            cancel,
+            tool_timeout,
+        )
+        .map_err(Failure::runtime)?;
+        for (call, outcome) in response.tool_calls.iter().zip(outcomes) {
             accum.tool_calls += 1;
             listener.on_tool_result(
                 &call.name,
@@ -664,10 +688,9 @@ fn map_model_error(error: ModelError, cancel: &CancelToken) -> RuntimeError {
             "E_MODEL_CONTEXT_LIMIT",
             format!("上下文超出模型窗口上限：{message}"),
         ),
-        ProviderError::ResponseIncomplete { reason, .. } => RuntimeError::new(
-            "E_MODEL_INCOMPLETE",
-            format!("模型回复不完整（{reason}）"),
-        ),
+        ProviderError::ResponseIncomplete { reason, .. } => {
+            RuntimeError::new("E_MODEL_INCOMPLETE", format!("模型回复不完整（{reason}）"))
+        }
         ProviderError::ContentFilter => {
             RuntimeError::new("E_MODEL_CONTENT_FILTER", "模型回复被内容安全策略拦截")
         }
@@ -675,9 +698,10 @@ fn map_model_error(error: ModelError, cancel: &CancelToken) -> RuntimeError {
             "E_MODEL_CONTENT_POLICY",
             format!("模型请求违反内容策略：{message}"),
         ),
-        ProviderError::QuotaExceeded(message) => {
-            RuntimeError::new("E_MODEL_QUOTA_EXCEEDED", format!("模型配额已用尽：{message}"))
-        }
+        ProviderError::QuotaExceeded(message) => RuntimeError::new(
+            "E_MODEL_QUOTA_EXCEEDED",
+            format!("模型配额已用尽：{message}"),
+        ),
         ProviderError::Stream(message) => {
             RuntimeError::new("E_MODEL_STREAM", format!("模型流中断：{message}"))
         }
@@ -739,15 +763,22 @@ fn execute_tool_calls(
 
     let mut immediate: Vec<Option<ToolOutcome>> = Vec::with_capacity(calls.len());
     let mut pending: Vec<Option<Pending>> = Vec::with_capacity(calls.len());
+    let mut children: Vec<CancelToken> = Vec::with_capacity(calls.len());
 
     for call in calls {
         let Some(spec) = artifact.tools.iter().find(|tool| tool.name == call.name) else {
+            for child in &children {
+                child.cancel();
+            }
             return Err(RuntimeError::new(
                 "E_TOOL_NOT_FOUND",
                 format!("模型请求了产物中不存在的工具：{}", call.name),
             ));
         };
         let Some(handler) = registry.handler(&call.name).cloned() else {
+            for child in &children {
+                child.cancel();
+            }
             return Err(RuntimeError::new(
                 "E_TOOL_NOT_FOUND",
                 format!("工具 {} 未在运行期注册表中注册处理器", call.name),
@@ -782,6 +813,7 @@ fn execute_tool_calls(
             Ok(arguments) => {
                 let child = cancel.child();
                 let child_for_thread = child.clone();
+                children.push(child.clone());
                 let (sender, receiver) = mpsc::channel();
                 thread::spawn(move || {
                     let context = ToolContext {
@@ -823,7 +855,9 @@ fn execute_tool_calls(
         ) {
             Ok(output) => outcomes.push(success_outcome(&output.content)),
             Err(ToolError::Cancelled) => {
-                pending_call.child.cancel();
+                for child in &children {
+                    child.cancel();
+                }
                 return Err(RuntimeError::new("E_CANCELLED", "会话已取消"));
             }
             Err(ToolError::Timeout(ms)) => outcomes.push(error_outcome(ToolError::Timeout(ms))),
@@ -1006,7 +1040,7 @@ mod tests {
                     content: String::new(),
                     tool_calls: Vec::new(),
                     finish_reason: Some("stop".to_string()),
-                ..Default::default()
+                    ..Default::default()
                 });
             if let Some(reasoning) = self.reasoning.lock().unwrap().clone() {
                 sink.on_reasoning(&reasoning);
@@ -1147,12 +1181,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, "E_NO_MODEL");
 
-        let artifact_with_model = artifact(
-            Vec::new(),
-            Vec::new(),
-            Some(model_decl()),
-            4,
-        );
+        let artifact_with_model = artifact(Vec::new(), Vec::new(), Some(model_decl()), 4);
         let error = run_session(
             &artifact_with_model,
             &registry,
@@ -1257,7 +1286,7 @@ mod tests {
             content: "最终答案".to_string(),
             tool_calls: Vec::new(),
             finish_reason: Some("stop".to_string()),
-                ..Default::default()
+            ..Default::default()
         }])
         .with_reasoning("先想一想");
         let cancel = CancelToken::new();
@@ -1273,7 +1302,10 @@ mod tests {
             &cancel,
         )
         .unwrap();
-        assert_eq!(listener.reasoning_deltas.lock().unwrap().as_slice(), ["先想一想"]);
+        assert_eq!(
+            listener.reasoning_deltas.lock().unwrap().as_slice(),
+            ["先想一想"]
+        );
         assert_eq!(listener.deltas.lock().unwrap().as_slice(), ["最终答案"]);
     }
 
@@ -1393,12 +1425,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         let listener = RecordingListener::new();
-        let chat_artifact = artifact(
-            Vec::new(),
-            Vec::new(),
-            Some(model_decl()),
-            4,
-        );
+        let chat_artifact = artifact(Vec::new(), Vec::new(), Some(model_decl()), 4);
         let error = run_session(
             &chat_artifact,
             &ToolRegistry::new(),
@@ -1416,7 +1443,7 @@ mod tests {
             content: "部分输出".to_string(),
             tool_calls: Vec::new(),
             finish_reason: Some("stop".to_string()),
-                ..Default::default()
+            ..Default::default()
         }]);
         let cancel = CancelToken::new();
         provider.cancel_during_call(cancel.clone());
@@ -1532,11 +1559,7 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn execute(
-            &self,
-            _args: &Json,
-            _ctx: &ToolContext<'_>,
-        ) -> Result<ToolOutput, ToolError> {
+        fn execute(&self, _args: &Json, _ctx: &ToolContext<'_>) -> Result<ToolOutput, ToolError> {
             let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_active.fetch_max(current, Ordering::SeqCst);
             std::thread::sleep(self.delay);
@@ -1707,7 +1730,11 @@ mod tests {
             .find(|message| message.role == Role::Tool)
             .expect("超时结果也要回灌模型");
         assert!(tool_message.content.contains("E_TOOL_TIMEOUT"));
-        assert!(tool_message.content.contains("[tool_result untrusted=\"true\""));
+        assert!(
+            tool_message
+                .content
+                .contains("[tool_result untrusted=\"true\"")
+        );
     }
 
     #[test]

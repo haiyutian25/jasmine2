@@ -73,9 +73,7 @@ impl CancelToken {
 
     /// 等待取消信号：未取消时挂起，`cancel()` 调用后立即就绪。
     pub fn cancelled(&self) -> CancelledFuture<'_> {
-        CancelledFuture {
-            state: &self.state,
-        }
+        CancelledFuture { state: &self.state }
     }
 }
 

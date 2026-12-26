@@ -2,7 +2,7 @@
 
 use crate::join_url;
 use agent_protocol::Message;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// `/chat/completions` 的完整地址；自定义供应商填任意 baseUrl 都走这里。
 pub fn endpoint(base_url: &str) -> String {
@@ -38,7 +38,13 @@ pub fn build_body_with_tools(
     tools: &[ToolDefinition],
 ) -> Value {
     build_body_with_tools_and_reasoning(
-        model, messages, temperature, max_tokens, stream, tools, true,
+        model,
+        messages,
+        temperature,
+        max_tokens,
+        stream,
+        tools,
+        true,
     )
 }
 
@@ -187,7 +193,10 @@ mod tests {
         }];
         let body = build_body_with_tools("m", &messages, None, None, true, &tools);
         assert_eq!(body["messages"][1]["tool_calls"][0]["id"], "call_1");
-        assert_eq!(body["messages"][1]["tool_calls"][0]["function"]["name"], "echo");
+        assert_eq!(
+            body["messages"][1]["tool_calls"][0]["function"]["name"],
+            "echo"
+        );
         assert_eq!(body["messages"][2]["role"], "tool");
         assert_eq!(body["messages"][2]["tool_call_id"], "call_1");
         assert_eq!(body["tools"][0]["type"], "function");
@@ -199,7 +208,13 @@ mod tests {
     fn assistant_reasoning_content_is_serialized_when_present() {
         let mut assistant = Message::assistant("答");
         assistant.reasoning_content = Some("思考过程".to_string());
-        let body = build_body("deepseek-flash", &[Message::user("问"), assistant], None, None, true);
+        let body = build_body(
+            "deepseek-flash",
+            &[Message::user("问"), assistant],
+            None,
+            None,
+            true,
+        );
         assert_eq!(body["messages"][1]["reasoning_content"], "思考过程");
         let plain = build_body("deepseek-flash", &messages(), None, None, true);
         assert!(plain["messages"][1].get("reasoning_content").is_none());

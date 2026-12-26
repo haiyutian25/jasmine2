@@ -44,9 +44,7 @@ impl Default for EchoTool {
 
 impl EchoTool {
     pub fn new() -> Self {
-        Self {
-            spec: echo_spec(),
-        }
+        Self { spec: echo_spec() }
     }
 }
 

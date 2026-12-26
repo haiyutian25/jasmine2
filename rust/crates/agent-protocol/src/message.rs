@@ -105,7 +105,10 @@ mod tests {
 
     #[test]
     fn role_serializes_lowercase() {
-        assert_eq!(serde_json::to_string(&Role::Assistant).unwrap(), "\"assistant\"");
+        assert_eq!(
+            serde_json::to_string(&Role::Assistant).unwrap(),
+            "\"assistant\""
+        );
         assert_eq!(Role::User.as_str(), "user");
         assert_eq!(Role::Tool.as_str(), "tool");
     }

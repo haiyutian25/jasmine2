@@ -64,9 +64,11 @@ mod tests {
 
     #[test]
     fn finish_reason_marks_the_end() {
-        let chunk = decode(&event(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#))
-            .unwrap()
-            .unwrap();
+        let chunk = decode(&event(
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ))
+        .unwrap()
+        .unwrap();
         assert!(chunk.is_finished());
         assert_eq!(chunk.finish_reason(), Some("stop"));
         assert!(!chunk.is_truncated());
@@ -74,9 +76,11 @@ mod tests {
 
     #[test]
     fn length_finish_reason_means_truncated() {
-        let chunk = decode(&event(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#))
-            .unwrap()
-            .unwrap();
+        let chunk = decode(&event(
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        ))
+        .unwrap()
+        .unwrap();
         assert!(chunk.is_finished());
         assert!(chunk.is_truncated(), "length 必须被识别为截断");
     }

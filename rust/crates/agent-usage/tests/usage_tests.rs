@@ -1,5 +1,5 @@
 use agent_usage::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 fn tools_fixture() -> Vec<Value> {
@@ -56,7 +56,11 @@ fn tools_buckets_match_original() {
     assert!(buckets.tools_chars.contains("\"name\":\"echo\""));
     assert!(!buckets.tools_chars.contains("<available_skills>"));
     assert!(!buckets.tools_chars.contains("mcp__server__tool"));
-    assert!(buckets.mcp_chars.contains("\"name\":\"mcp__github__search\""));
+    assert!(
+        buckets
+            .mcp_chars
+            .contains("\"name\":\"mcp__github__search\"")
+    );
     assert!(buckets.mcp_chars.contains("foo mcp__server__tool bar"));
     assert!(buckets.mcp_chars.contains("second mcp__baz"));
     assert!(!buckets.mcp_chars.contains("xmcp__nope"));
@@ -182,18 +186,24 @@ fn parse_context_usage_validation_matches_extension_rules() {
             version: 1,
         }
     );
-    assert!(parse_context_usage_by_category(&json!({
-        "systemPrompt":1,"tools":2,"skills":3,"mcp":4,"conversation":5,"version":2
-    }))
-    .is_none());
-    assert!(parse_context_usage_by_category(&json!({
-        "systemPrompt":0,"tools":0,"skills":0,"mcp":0,"conversation":0,"version":1
-    }))
-    .is_none());
-    assert!(parse_context_usage_by_category(&json!({
-        "systemPrompt":-1,"tools":2,"skills":3,"mcp":4,"conversation":5,"version":1
-    }))
-    .is_none());
+    assert!(
+        parse_context_usage_by_category(&json!({
+            "systemPrompt":1,"tools":2,"skills":3,"mcp":4,"conversation":5,"version":2
+        }))
+        .is_none()
+    );
+    assert!(
+        parse_context_usage_by_category(&json!({
+            "systemPrompt":0,"tools":0,"skills":0,"mcp":0,"conversation":0,"version":1
+        }))
+        .is_none()
+    );
+    assert!(
+        parse_context_usage_by_category(&json!({
+            "systemPrompt":-1,"tools":2,"skills":3,"mcp":4,"conversation":5,"version":1
+        }))
+        .is_none()
+    );
 }
 
 #[test]
@@ -209,7 +219,10 @@ fn read_persisted_context_usage_requires_sum_equal_to_context_tokens() {
             "usageByCategory":{"systemPrompt":10,"conversation":50,"tools":20,"mcp":15,"skills":5,"version":1}
         }),
     ];
-    assert!(read_persisted_context_usage(&history).is_none(), "最近的条目非法应直接返回 None");
+    assert!(
+        read_persisted_context_usage(&history).is_none(),
+        "最近的条目非法应直接返回 None"
+    );
     let valid = vec![history[1].clone()];
     let parsed = read_persisted_context_usage(&valid).unwrap();
     assert_eq!(parsed.context_tokens, 100);
@@ -282,7 +295,10 @@ fn parse_usage_from_session_update_matches_extension() {
     assert_eq!(meta_token_form.cached_input_tokens, Some(2));
     assert_eq!(meta_token_form.credit, Some(0.1));
 
-    assert!(parse_usage_from_session_update(&json!({"usage":{"inputTokens":0,"outputTokens":0}})).is_none());
+    assert!(
+        parse_usage_from_session_update(&json!({"usage":{"inputTokens":0,"outputTokens":0}}))
+            .is_none()
+    );
     assert!(parse_usage_from_session_update(&json!({"sessionUpdate":"other","foo":1})).is_none());
 }
 
@@ -367,18 +383,23 @@ fn usage_cache_update_preserves_or_drops_category_by_delta() {
     let snapshot2 = to_context_usage_snapshot("c2", cache2.get("c2").unwrap()).unwrap();
     assert_eq!(snapshot2.last_tokens, 40);
     assert_eq!(snapshot2.context_size, None);
-    assert!(to_context_usage_snapshot("c3", &UsageEntry {
-        input_tokens: 0,
-        output_tokens: 0,
-        last_tokens: None,
-        context_size: None,
-        last_output_tokens: None,
-        cached_input_tokens: None,
-        credit: None,
-        usage_by_category: None,
-        updated_at: 0,
-    })
-    .is_none());
+    assert!(
+        to_context_usage_snapshot(
+            "c3",
+            &UsageEntry {
+                input_tokens: 0,
+                output_tokens: 0,
+                last_tokens: None,
+                context_size: None,
+                last_output_tokens: None,
+                cached_input_tokens: None,
+                credit: None,
+                usage_by_category: None,
+                updated_at: 0,
+            }
+        )
+        .is_none()
+    );
 }
 
 #[derive(Default)]
@@ -392,7 +413,10 @@ impl ContextUsageSink for RecordingSink {
         self.synced.lock().unwrap().push(snapshot.clone());
     }
     fn clear_context_usage(&self, conversation_id: &str) {
-        self.cleared.lock().unwrap().push(conversation_id.to_string());
+        self.cleared
+            .lock()
+            .unwrap()
+            .push(conversation_id.to_string());
     }
 }
 
@@ -412,7 +436,10 @@ fn ingest_update_sets_model_meta_and_projects_snapshot() {
         sink.as_ref(),
         500,
     ));
-    assert_eq!(update["_meta"]["codebuddy.ai/modelId"], json!("deepseek-chat"));
+    assert_eq!(
+        update["_meta"]["codebuddy.ai/modelId"],
+        json!("deepseek-chat")
+    );
     let synced = sink.synced.lock().unwrap();
     assert_eq!(synced.len(), 1);
     assert_eq!(synced[0].conversation_id, "conv");
@@ -432,10 +459,16 @@ fn coalescing_outlet_dedupes_and_flushes_pending() {
         usage_by_category: None,
     };
     // 首次立即发送
-    assert_eq!(outlet.sync_context_usage(&make(100), 1000), CoalesceAction::Sent);
+    assert_eq!(
+        outlet.sync_context_usage(&make(100), 1000),
+        CoalesceAction::Sent
+    );
     assert_eq!(sink.synced.lock().unwrap().len(), 1);
     // 间隔内相同内容且无 pending → 忽略
-    assert_eq!(outlet.sync_context_usage(&make(100), 1100), CoalesceAction::None);
+    assert_eq!(
+        outlet.sync_context_usage(&make(100), 1100),
+        CoalesceAction::None
+    );
     // 间隔内新内容 → pending + 定时刷新
     assert_eq!(
         outlet.sync_context_usage(&make(120), 1200),
@@ -461,11 +494,8 @@ fn incremental_cache_only_accumulates_new_history_and_resets_on_shrink() {
     assert_eq!(cache.request_id.as_deref(), Some("req1"));
     assert!((cache.system_prompt_weight - 2.4).abs() < 1e-9);
 
-    let first = measure_incremental_usage_by_category(
-        &mut cache,
-        &[hidden_user(), assistant_msg()],
-        500,
-    );
+    let first =
+        measure_incremental_usage_by_category(&mut cache, &[hidden_user(), assistant_msg()], 500);
     assert_eq!(
         first,
         UsageByCategory {
@@ -531,7 +561,10 @@ fn turn_snapshot_event_and_item_match_agent_server_shape() {
     assert_eq!(event["event"]["type"], "usage");
     assert_eq!(event["event"]["data"]["contextTokens"], 1000);
     assert_eq!(event["event"]["data"]["modelId"], "demo-model");
-    assert_eq!(event["event"]["data"]["usageByCategory"]["conversation"], 550);
+    assert_eq!(
+        event["event"]["data"]["usageByCategory"]["conversation"],
+        550
+    );
 
     let item = turn_usage_snapshot_item(&snapshot, Some("parent-1"), 123);
     assert_eq!(item["type"], "context-usage");
@@ -607,10 +640,7 @@ fn session_context_budget_uses_model_capabilities() {
         resolve_session_context_size(true, false, Some(&model), Some(128000)),
         Some(128000)
     );
-    assert_eq!(
-        resolve_session_context_size(true, false, None, None),
-        None
-    );
+    assert_eq!(resolve_session_context_size(true, false, None, None), None);
     let snapshot = build_session_usage_snapshot(Some(120), Some(32000)).unwrap();
     let update = build_session_usage_update(&snapshot, None);
     assert_eq!(update.used, 120);

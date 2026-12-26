@@ -7,15 +7,14 @@
 //!   `models` 经 [`normalize_local_custom_model`] 规范化；
 //! - 保存支持 `previousId`（重命名）与 `visible`（是否出现在 `availableModels`）。
 
-use crate::model::{
-    CustomModel, ModelConfigError, normalize_local_custom_model,
-};
+use crate::model::{CustomModel, ModelConfigError, normalize_local_custom_model};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// 默认用户数据目录名（原始 `USER_DATA_DIR_NAME`）。
 pub const USER_DATA_DIR_NAME: &str = ".codebuddy";
@@ -83,7 +82,13 @@ impl CustomModelsFile {
         if let Some(available_models) = &self.available_models {
             map.insert(
                 "availableModels".to_string(),
-                Value::Array(available_models.iter().cloned().map(Value::String).collect()),
+                Value::Array(
+                    available_models
+                        .iter()
+                        .cloned()
+                        .map(Value::String)
+                        .collect(),
+                ),
             );
         }
         for (key, value) in &self.extra {
@@ -158,13 +163,20 @@ pub struct LocalCustomModels {
 #[derive(Debug, Clone)]
 pub struct LocalCustomModelStore {
     file_path: PathBuf,
+    /// 串行化读写，避免并发保存/读取时互相覆盖或读到半成品文件。
+    ops: Arc<Mutex<()>>,
 }
 
 impl LocalCustomModelStore {
     pub fn new(file_path: impl Into<PathBuf>) -> Self {
         Self {
             file_path: file_path.into(),
+            ops: Arc::new(Mutex::new(())),
         }
+    }
+
+    fn lock_ops(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.ops.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub fn path(&self) -> &Path {
@@ -177,6 +189,7 @@ impl LocalCustomModelStore {
 
     /// 文件不存在时创建目录与默认 `{"models": []}`（原始 `ensureLocalCustomModelsFile`）。
     pub fn ensure_file(&self) -> Result<(), ModelStoreError> {
+        let _guard = self.lock_ops();
         if self.file_path.exists() {
             return Ok(());
         }
@@ -186,17 +199,19 @@ impl LocalCustomModelStore {
         let default = CustomModelsFile::default();
         let text = serde_json::to_string_pretty(&default.to_json())
             .map_err(|error| ModelStoreError::Io(error.to_string()))?;
-        fs::write(&self.file_path, text).map_err(|error| ModelStoreError::Io(error.to_string()))
+        write_file_atomic(&self.file_path, &text)
     }
 
     /// 列出规范化后的自定义模型；文件不存在时返回空列表。
     pub fn list(&self) -> Result<LocalCustomModels, ModelStoreError> {
+        let _guard = self.lock_ops();
         let file = self.load_file()?;
         self.build_response(&file)
     }
 
     /// 按 ID 查找规范化后的自定义模型。
     pub fn find_model(&self, id: &str) -> Result<Option<CustomModel>, ModelStoreError> {
+        let _guard = self.lock_ops();
         let file = self.load_file()?;
         let Some(raw) = file
             .models
@@ -214,6 +229,7 @@ impl LocalCustomModelStore {
         &self,
         request: SaveCustomModelRequest,
     ) -> Result<LocalCustomModels, ModelStoreError> {
+        let _guard = self.lock_ops();
         let trimmed_id = request
             .model
             .get("id")
@@ -268,6 +284,7 @@ impl LocalCustomModelStore {
 
     /// 删除一个自定义模型。
     pub fn delete(&self, id: &str) -> Result<LocalCustomModels, ModelStoreError> {
+        let _guard = self.lock_ops();
         let id = id.trim();
         if id.is_empty() {
             return Err(ModelStoreError::InvalidModel(
@@ -286,7 +303,10 @@ impl LocalCustomModelStore {
         self.build_response(&file)
     }
 
-    fn build_response(&self, file: &CustomModelsFile) -> Result<LocalCustomModels, ModelStoreError> {
+    fn build_response(
+        &self,
+        file: &CustomModelsFile,
+    ) -> Result<LocalCustomModels, ModelStoreError> {
         let mut models = Vec::with_capacity(file.models.len());
         for raw in &file.models {
             models.push(normalize_local_custom_model(raw)?);
@@ -309,7 +329,8 @@ impl LocalCustomModelStore {
         if text.trim().is_empty() {
             return Ok(CustomModelsFile::default());
         }
-        let value: Value = serde_json::from_str(&text).map_err(|_| ModelStoreError::InvalidFileFormat)?;
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| ModelStoreError::InvalidFileFormat)?;
         if !value.is_object() {
             return Err(ModelStoreError::InvalidFileFormat);
         }
@@ -322,16 +343,51 @@ impl LocalCustomModelStore {
         }
         let text = serde_json::to_string_pretty(&file.to_json())
             .map_err(|error| ModelStoreError::Io(error.to_string()))?;
-        fs::write(&self.file_path, text).map_err(|error| ModelStoreError::Io(error.to_string()))
+        write_file_atomic(&self.file_path, &text)
+    }
+}
+
+/// 写临时文件后原子替换目标文件；Windows 上 `rename` 不能覆盖已存在文件，
+/// 因此先备份旧文件再替换，失败时回滚旧文件。
+fn write_file_atomic(path: &Path, text: &str) -> Result<(), ModelStoreError> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "models.json".to_string());
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp"));
+    let backup_path = path.with_file_name(format!("{file_name}.bak"));
+    fs::write(&tmp_path, text).map_err(|error| ModelStoreError::Io(error.to_string()))?;
+    match fs::rename(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(first_error) => {
+            if !path.exists() {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(ModelStoreError::Io(first_error.to_string()));
+            }
+            let _ = fs::remove_file(&backup_path);
+            fs::rename(path, &backup_path)
+                .map_err(|error| ModelStoreError::Io(error.to_string()))?;
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup_path);
+                    Ok(())
+                }
+                Err(error) => {
+                    let _ = fs::rename(&backup_path, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    Err(ModelStoreError::Io(error.to_string()))
+                }
+            }
+        }
     }
 }
 
 fn models_of(raw: &[Value]) -> Vec<Value> {
     raw.iter()
         .filter(|model| {
-            model.as_object().is_some_and(|object| {
-                object.get("id").is_some_and(Value::is_string)
-            })
+            model
+                .as_object()
+                .is_some_and(|object| object.get("id").is_some_and(Value::is_string))
         })
         .cloned()
         .collect()
@@ -527,5 +583,38 @@ mod tests {
         assert_eq!(response.models.len(), 1);
         assert_eq!(response.models[0].id, "ok");
         assert_eq!(response.available_models, None);
+    }
+
+    #[test]
+    fn saves_are_atomic_and_leave_no_temp_files() {
+        let dir = temp_dir("atomic");
+        let path = dir.join("models.json");
+        let store = LocalCustomModelStore::new(&path);
+        for index in 0..3 {
+            store
+                .save(SaveCustomModelRequest {
+                    model: json!({"id": format!("m{index}"), "name": "n"}),
+                    previous_id: None,
+                    visible: None,
+                })
+                .unwrap();
+        }
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names, vec!["models.json".to_string()]);
+        let loaded = store.list().unwrap();
+        assert_eq!(loaded.models.len(), 3);
+        let cloned = store.clone();
+        cloned
+            .save(SaveCustomModelRequest {
+                model: json!({"id": "m3"}),
+                previous_id: None,
+                visible: Some(true),
+            })
+            .unwrap();
+        assert_eq!(store.list().unwrap().models.len(), 4);
     }
 }

@@ -72,10 +72,7 @@ pub struct CustomModel {
 impl CustomModel {
     /// 推理对象里的字符串字段；非字符串或缺失返回 `None`。
     pub fn reasoning_str(&self, key: &str) -> Option<&str> {
-        self.reasoning
-            .as_ref()?
-            .get(key)?
-            .as_str()
+        self.reasoning.as_ref()?.get(key)?.as_str()
     }
 
     /// 推理对象里的布尔字段；非布尔或缺失返回 `None`。

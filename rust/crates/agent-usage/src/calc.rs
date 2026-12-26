@@ -239,7 +239,10 @@ fn find_first_tag_block(text: &str) -> Option<(usize, usize)> {
         let next_is_word = if end_len < name_bytes.len() {
             is_word_byte(name_bytes[end_len])
         } else {
-            bytes.get(cursor).map(|byte| is_word_byte(*byte)).unwrap_or(false)
+            bytes
+                .get(cursor)
+                .map(|byte| is_word_byte(*byte))
+                .unwrap_or(false)
         };
         if next_is_word {
             search = open + 1;
@@ -280,7 +283,12 @@ pub fn strip_first_hidden_section(text: &str) -> String {
     let new_inner = format!("{}{}", &inner[..match_start], &inner[match_end..]);
     let block = &text[block_start..block_end];
     let new_block = block.replacen(&inner, &new_inner, 1);
-    format!("{}{}{}", &text[..block_start], new_block, &text[block_end..])
+    format!(
+        "{}{}{}",
+        &text[..block_start],
+        new_block,
+        &text[block_end..]
+    )
 }
 
 fn collect_user_message_text(content: Option<&Value>) -> String {
@@ -396,14 +404,16 @@ pub fn collect_history_item_chars(item: &Value) -> HistoryItemChars {
         }
         Some("function_call") => {
             let mut map = Map::new();
-            map.insert("type".to_string(), Value::String("function_call".to_string()));
+            map.insert(
+                "type".to_string(),
+                Value::String("function_call".to_string()),
+            );
             for key in ["name", "callId", "arguments"] {
                 if let Some(value) = object.get(key) {
                     map.insert(key.to_string(), value.clone());
                 }
             }
-            result.tools_chars =
-                serde_json::to_string(&Value::Object(map)).unwrap_or_default();
+            result.tools_chars = serde_json::to_string(&Value::Object(map)).unwrap_or_default();
         }
         Some("function_call_result") => {
             result.tools_chars = collect_tool_result_text(object.get("output"));
@@ -477,7 +487,11 @@ fn remove_first(haystack: &str, needle: &str) -> String {
     let Some(index) = haystack.find(needle) else {
         return haystack.to_string();
     };
-    format!("{}{}", &haystack[..index], &haystack[index + needle.len()..])
+    format!(
+        "{}{}",
+        &haystack[..index],
+        &haystack[index + needle.len()..]
+    )
 }
 
 /// 原始 `collectToolsBuckets`：把工具定义 JSON 分到 tools / mcp / skills 三个桶。
@@ -561,7 +575,7 @@ pub fn distribute_with_conservation(
         remainders[index] = share - floored;
         floor_sum += floors[index];
     }
-    let mut extra = total_tokens - floor_sum;
+    let extra = total_tokens - floor_sum;
     if extra > 0 {
         let mut order: Vec<usize> = (0..5).collect();
         order.sort_by(|left, right| {
@@ -572,8 +586,6 @@ pub fn distribute_with_conservation(
         for &index in order.iter().take(extra.min(5) as usize) {
             floors[index] += 1;
         }
-        extra = 0;
-        let _ = extra;
     }
     UsageByCategory {
         system_prompt: floors[0],
@@ -616,7 +628,8 @@ pub fn compute_usage_by_category(
     let buckets = collect_tools_buckets(tools);
     let estimates = CategoryEstimates {
         system_prompt: weighted(&system_parts.join("")),
-        conversation: weighted(&conversation_parts.join("")) + image_pieces as f64 * IMAGE_TOKEN_ESTIMATE,
+        conversation: weighted(&conversation_parts.join(""))
+            + image_pieces as f64 * IMAGE_TOKEN_ESTIMATE,
         tools: weighted(&buckets.tools_chars) + weighted(&history_tools_parts.join("")),
         mcp: weighted(&buckets.mcp_chars),
         skills: weighted(&buckets.skills_chars),
@@ -653,7 +666,10 @@ pub fn tool_specs_to_values(tools: &[ToolSpec]) -> Vec<Value> {
                 "description".to_string(),
                 Value::String(tool.description.clone()),
             );
-            map.insert("parameters".to_string(), core_json_to_value(&tool.parameters));
+            map.insert(
+                "parameters".to_string(),
+                core_json_to_value(&tool.parameters),
+            );
             Value::Object(map)
         })
         .collect()
@@ -701,10 +717,7 @@ pub fn message_to_history_items(message: &Message) -> Vec<Value> {
                 "type".to_string(),
                 Value::String("function_call_result".to_string()),
             );
-            object.insert(
-                "output".to_string(),
-                Value::String(message.content.clone()),
-            );
+            object.insert("output".to_string(), Value::String(message.content.clone()));
             items.push(Value::Object(object));
         }
     }
@@ -713,8 +726,5 @@ pub fn message_to_history_items(message: &Message) -> Vec<Value> {
 
 /// 批量转换消息历史为历史条目。
 pub fn history_items_from_messages(messages: &[Message]) -> Vec<Value> {
-    messages
-        .iter()
-        .flat_map(message_to_history_items)
-        .collect()
+    messages.iter().flat_map(message_to_history_items).collect()
 }

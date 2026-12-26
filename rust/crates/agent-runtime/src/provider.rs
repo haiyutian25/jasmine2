@@ -15,12 +15,10 @@ use agent_models::{
     CustomModel, is_model_tool_capable, prepare_chat_completions_body, resolve_max_output_tokens,
     resolve_model_temperature,
 };
-use agent_protocol::{
-    Message, ProviderError, ProviderProtocol, RetryPolicy, TokenUsage, ToolCall,
-};
+use agent_protocol::{Message, ProviderError, ProviderProtocol, RetryPolicy, TokenUsage, ToolCall};
 use agent_protocols::openai::chat::{self, ChatUsage};
 use agent_protocols::reasoning::{self, ReasoningProvider};
-use agent_protocols::{claude, gemini, ProtocolError};
+use agent_protocols::{ProtocolError, claude, gemini};
 use agent_transport::{
     EventStream, HttpClient, HttpConfig, SseEvent, StreamTransport, TransportError,
     parse_retry_after_ms,
@@ -133,14 +131,7 @@ impl HttpProvider {
         let client =
             HttpClient::with_config(HttpConfig::default()).map_err(classify_transport_error)?;
         let retry = RetryConfig::default();
-        Self::with_owned_runtime(
-            protocol,
-            base_url,
-            api_key,
-            model,
-            Arc::new(client),
-            retry,
-        )
+        Self::with_owned_runtime(protocol, base_url, api_key, model, Arc::new(client), retry)
     }
 
     /// 共享构造：复用组合根持有的 `HttpClient`（连接池）与 `Runtime`，不在每次会话里重建。
@@ -489,14 +480,9 @@ impl HttpProvider {
             };
             let mut emitted = false;
             let idle_timeout = self.client.stream_idle_timeout();
-            let outcome = consume_openai_chat(
-                response.events,
-                idle_timeout,
-                cancel,
-                sink,
-                &mut emitted,
-            )
-            .await;
+            let outcome =
+                consume_openai_chat(response.events, idle_timeout, cancel, sink, &mut emitted)
+                    .await;
             match outcome {
                 Ok(mut chat_response) => {
                     chat_response.retries = total_retries + stream_retries;
@@ -756,8 +742,7 @@ fn merge_usage_max(current: &mut Option<TokenUsage>, next: TokenUsage) {
             accumulated.cache_write_prompt_tokens = accumulated
                 .cache_write_prompt_tokens
                 .max(next.cache_write_prompt_tokens);
-            accumulated.reasoning_tokens =
-                accumulated.reasoning_tokens.max(next.reasoning_tokens);
+            accumulated.reasoning_tokens = accumulated.reasoning_tokens.max(next.reasoning_tokens);
         }
     }
 }
@@ -901,8 +886,8 @@ async fn consume_openai_chat(
 fn incomplete_reason(reason: &str) -> Option<String> {
     let lower = reason.to_ascii_lowercase();
     match lower.as_str() {
-        "length" | "max_tokens" | "max_output_tokens" | "content_filter" | "refusal"
-        | "safety" | "recitation" | "blocklist" | "prohibited_content" | "spii" => Some(lower),
+        "length" | "max_tokens" | "max_output_tokens" | "content_filter" | "refusal" | "safety"
+        | "recitation" | "blocklist" | "prohibited_content" | "spii" => Some(lower),
         _ => None,
     }
 }
@@ -910,8 +895,13 @@ fn incomplete_reason(reason: &str) -> Option<String> {
 fn is_content_filter_reason(reason: &str) -> bool {
     matches!(
         reason,
-        "content_filter" | "refusal" | "safety" | "recitation" | "blocklist"
-            | "prohibited_content" | "spii"
+        "content_filter"
+            | "refusal"
+            | "safety"
+            | "recitation"
+            | "blocklist"
+            | "prohibited_content"
+            | "spii"
     )
 }
 
@@ -937,13 +927,7 @@ type PieceResult = Result<Option<Piece>, ProtocolError>;
 fn claude_piece(event: &SseEvent) -> PieceResult {
     Ok(claude::decode(event)?.map(|event| {
         let failure = event.failure().map(|message| {
-            classify_stream_failure(
-                message,
-                event.failure_kind(),
-                None,
-                None,
-                None,
-            )
+            classify_stream_failure(message, event.failure_kind(), None, None, None)
         });
         let mut tools = Vec::new();
         if let Some((id, name)) = event.tool_use_start() {
@@ -973,15 +957,13 @@ fn claude_piece(event: &SseEvent) -> PieceResult {
 fn gemini_piece(event: &SseEvent) -> PieceResult {
     Ok(gemini::decode(event)?.map(|event| {
         let failure = event.failure().map(|failure| {
-            let status_code = failure.code.or_else(|| {
-                match failure.status.as_deref() {
-                    Some("RESOURCE_EXHAUSTED") => Some(429),
-                    Some("UNAVAILABLE") => Some(503),
-                    Some("INVALID_ARGUMENT") | Some("FAILED_PRECONDITION") => Some(400),
-                    Some("PERMISSION_DENIED") => Some(403),
-                    Some("NOT_FOUND") => Some(404),
-                    _ => None,
-                }
+            let status_code = failure.code.or(match failure.status.as_deref() {
+                Some("RESOURCE_EXHAUSTED") => Some(429),
+                Some("UNAVAILABLE") => Some(503),
+                Some("INVALID_ARGUMENT") | Some("FAILED_PRECONDITION") => Some(400),
+                Some("PERMISSION_DENIED") => Some(403),
+                Some("NOT_FOUND") => Some(404),
+                _ => None,
             });
             classify_provider_error_fields(
                 status_code,
@@ -993,7 +975,9 @@ fn gemini_piece(event: &SseEvent) -> PieceResult {
             )
             .unwrap_or_else(|| {
                 ProviderError::Stream(
-                    failure.status.unwrap_or_else(|| "gemini stream error".to_owned()),
+                    failure
+                        .status
+                        .unwrap_or_else(|| "gemini stream error".to_owned()),
                 )
             })
         });
@@ -1225,7 +1209,14 @@ fn parse_provider_error_body(
     let code = error.get("code").and_then(Value::as_str);
     let kind = error.get("type").and_then(Value::as_str);
     let status_text = error.get("status").and_then(Value::as_str);
-    classify_provider_error_fields(Some(status), message, kind, code, status_text, retry_after_ms)
+    classify_provider_error_fields(
+        Some(status),
+        message,
+        kind,
+        code,
+        status_text,
+        retry_after_ms,
+    )
 }
 
 /// 与 codex `parse_terminal_provider_error` / `responses_error` 对应的 code 表分类。
@@ -1594,10 +1585,7 @@ mod tests {
         let error = provider
             .complete(&request(), &cancel, &mut sink)
             .unwrap_err();
-        assert!(matches!(
-            error,
-            ProviderError::RateLimitExceeded { .. }
-        ));
+        assert!(matches!(error, ProviderError::RateLimitExceeded { .. }));
         assert_eq!(
             error.retry_after_ms(),
             Some(1000),
@@ -1860,7 +1848,12 @@ mod tests {
             _headers: &'a [(&'a str, &'a str)],
             body: &'a Value,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = agent_transport::TransportResult<agent_transport::StreamResponse>> + Send + 'a>,
+            Box<
+                dyn std::future::Future<
+                        Output = agent_transport::TransportResult<agent_transport::StreamResponse>,
+                    > + Send
+                    + 'a,
+            >,
         > {
             self.requests.lock().unwrap().push(body.to_string());
             let outcome = self
@@ -1937,9 +1930,7 @@ mod tests {
     #[test]
     fn mock_transport_premature_eof_is_retried() {
         let transport = MockTransport::new(vec![
-            MockOutcome::Sse(
-                "data: {\"choices\":[{\"delta\":{}}]}\n\n".to_string(),
-            ),
+            MockOutcome::Sse("data: {\"choices\":[{\"delta\":{}}]}\n\n".to_string()),
             MockOutcome::Sse(openai_sse("完整", "stop", None)),
         ]);
         let provider = HttpProvider::for_test_transport(
