@@ -1,6 +1,8 @@
 package com.jasmine.feature.home
 
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import org.junit.Assert.assertEquals
@@ -89,5 +91,17 @@ class HomeReducerTest {
         assertEquals("", state.input)
         assertTrue(state.attachments.isEmpty())
         assertFalse(state.isSending)
+    }
+
+    @Test
+    fun modelProfilesAndContextUsageFollowMutations() {
+        val profile = ChatModelProfile(id = "deepseek-flash", providerName = "DeepSeek", model = "deepseek-flash")
+        var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ModelProfilesLoaded(listOf(profile)))
+        assertEquals(listOf(profile), state.modelProfiles)
+        val usage = ChatContextUsage(conversationId = "c1", lastTokens = 64000, contextSize = 200000)
+        state = HomeReducer.reduce(state, HomeMutation.ContextUsageUpdated(usage))
+        assertEquals(usage, state.contextUsage)
+        state = HomeReducer.reduce(state, HomeMutation.ConversationCleared)
+        assertTrue(state.messages.isEmpty())
     }
 }

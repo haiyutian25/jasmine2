@@ -9,6 +9,8 @@ internal object HomeReducer {
     fun reduce(state: HomeUiState, mutation: HomeMutation): HomeUiState = when (mutation) {
         is HomeMutation.ConfigLoaded -> state.copy(config = mutation.config)
         is HomeMutation.ConfigSaved -> state.copy(config = mutation.config)
+        is HomeMutation.ModelProfilesLoaded -> state.copy(modelProfiles = mutation.profiles)
+        is HomeMutation.ContextUsageUpdated -> state.copy(contextUsage = mutation.usage)
         is HomeMutation.ChatInputChanged -> state.copy(input = mutation.text)
         is HomeMutation.ChatAttachmentAdded -> state.copy(attachments = state.attachments + mutation.name)
         is HomeMutation.ChatAttachmentRemoved -> state.copy(
@@ -86,6 +88,7 @@ internal object HomeReducer {
             input = "",
             attachments = emptyList(),
             isSending = false,
+            contextUsage = null,
             error = null,
         )
         is HomeMutation.ConversationsLoaded -> state.copy(conversations = mutation.conversations)
@@ -94,6 +97,7 @@ internal object HomeReducer {
             input = "",
             attachments = emptyList(),
             isSending = false,
+            contextUsage = null,
             error = null,
         )
         is HomeMutation.ConversationDeleted -> state.copy(

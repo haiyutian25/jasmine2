@@ -1,0 +1,75 @@
+package com.jasmine.domain.model
+
+/**
+ * 五类上下文用量（对应 Rust 还原的 `usageByCategory`，version=1）。
+ *
+ * 字段与 Rust 还原的 `usageByCategory` 一一对应（version=1）：
+ * systemPrompt（系统提示词与 user 隐藏区）、tools（工具定义与工具调用记录/结果）、
+ * mcp（MCP/连接器工具）、skills（Skill 技能片段）、conversation（对话消息与图片）。
+ */
+data class ChatUsageByCategory(
+    val systemPrompt: Long = 0,
+    val conversation: Long = 0,
+    val tools: Long = 0,
+    val mcp: Long = 0,
+    val skills: Long = 0,
+    val version: Int = 1,
+) {
+    val total: Long get() = systemPrompt + conversation + tools + mcp + skills
+}
+
+/** 某会话当前上下文用量快照（对应扩展 `toContextUsageSnapshot` / `getContextUsage`）。 */
+data class ChatContextUsage(
+    val conversationId: String,
+    val lastTokens: Long,
+    val contextSize: Long? = null,
+    val usageByCategory: ChatUsageByCategory? = null,
+)
+
+/**
+ * 模型服务商配置（对应原型 model-config 的一个条目）。
+ *
+ * Rust `models.json` 持久化模型能力（id/name/url/apiKey/maxInputTokens/maxOutputTokens/
+ * supportsToolCall/supportsImages/supportsReasoning/reasoning），协议与传输方式由 Android
+ * 侧元数据保存并在发起会话时传入。
+ */
+data class ChatModelProfile(
+    /** 模型 ID（等于请求里的 model 名，也是 Rust `CustomModel.id`）。 */
+    val id: String = "",
+    /** 服务商名称（Rust `CustomModel.name`）。 */
+    val providerName: String = "",
+    val baseUrl: String = "",
+    val apiKey: String = "",
+    /** 模型名（Rust `CustomModel.id`，用于列表展示与请求）。 */
+    val model: String = "",
+    /** 接口协议：openai / anthropic / gemini。 */
+    val protocol: String = "openai",
+    /** 传输协议：chat / responses（仅 OpenAI 显示）。 */
+    val api: String = "chat",
+    val supportsToolCall: Boolean = true,
+    val supportsImages: Boolean = false,
+    val supportsReasoning: Boolean = true,
+    val onlyReasoning: Boolean = false,
+    val maxInputTokens: Long? = null,
+    val maxOutputTokens: Long? = null,
+    val contextLengths: List<Long> = emptyList(),
+    val defaultContextLength: Long? = null,
+    val effortLevels: List<String> = emptyList(),
+    val defaultEffort: String = "",
+) {
+    /** 列表展示名：服务商名-模型名（与原型一致）。 */
+    val displayName: String
+        get() = listOf(providerName.trim(), model.ifBlank { id }.trim())
+            .filter { it.isNotEmpty() }
+            .joinToString("-")
+            .ifEmpty { id }
+
+    /** 转成当前聊天会话使用的供应商配置。 */
+    fun toProviderConfig(effort: String = defaultEffort): ChatProviderConfig = ChatProviderConfig(
+        protocol = protocol.ifBlank { "openai" },
+        baseUrl = baseUrl,
+        model = model.ifBlank { id },
+        apiKey = apiKey,
+        reasoningEffort = effort,
+    )
+}

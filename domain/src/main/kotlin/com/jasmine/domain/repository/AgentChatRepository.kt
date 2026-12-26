@@ -1,7 +1,9 @@
 package com.jasmine.domain.repository
 
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatStreamEvent
@@ -54,4 +56,19 @@ interface AgentChatRepository {
 
     /** 取消正在进行的会话（原子取消标志，Rust 侧在循环/工具/网络边界检查）。 */
     fun cancel()
+
+    /** 列出 Rust 侧 models.json 中的模型服务商配置。 */
+    fun listModelProfiles(): List<ChatModelProfile>
+
+    /** 新增或编辑模型服务商；[previousId] 非空表示重命名前的模型 ID。 */
+    fun saveModelProfile(profile: ChatModelProfile, previousId: String? = null): List<ChatModelProfile>
+
+    /** 删除一个模型服务商配置。 */
+    fun deleteModelProfile(id: String): List<ChatModelProfile>
+
+    /** 读取某会话当前上下文用量快照；无缓存时回退到持久化的 context-usage 事实。 */
+    fun getContextUsage(conversationId: String): ChatContextUsage?
+
+    /** 上下文窗口变化时清除缓存中的 contextSize，并返回剩余快照。 */
+    fun resetContextSize(conversationId: String): ChatContextUsage?
 }

@@ -236,6 +236,18 @@ internal fun HomeScreen(
                     onAddAttachment = { name -> viewModel.onEvent(HomeUiEvent.AddAttachment(name)) },
                     onRemoveAttachment = { index -> viewModel.onEvent(HomeUiEvent.RemoveAttachment(index)) },
                     onSaveConfig = { config -> viewModel.onEvent(HomeUiEvent.SaveConfig(config)) },
+                    onSaveModelProfile = { profile, previousId ->
+                        viewModel.onEvent(HomeUiEvent.SaveModelProfile(profile, previousId))
+                    },
+                    onDeleteModelProfile = { id ->
+                        viewModel.onEvent(HomeUiEvent.DeleteModelProfile(id))
+                    },
+                    onSelectModel = { profile ->
+                        viewModel.onEvent(HomeUiEvent.SelectModel(profile))
+                    },
+                    onSelectReasoningEffort = { effort ->
+                        viewModel.onEvent(HomeUiEvent.SelectReasoningEffort(effort))
+                    },
                     onLoadReasoningEffortTable = viewModel::reasoningEffortTable,
                     onOpenSettings = { viewModel.onEvent(HomeUiEvent.OpenSettings) },
                     onDismissSettings = { viewModel.onEvent(HomeUiEvent.DismissSettings) },
@@ -293,19 +305,21 @@ internal fun HomeScreen(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // 左上角悬浮按钮：打开左侧边栏。
-                FloatingTopBar(
-                    items = listOf(
-                        FloatingActionItem(
-                            id = "sidebar",
-                            contentDescription = "侧边栏",
-                            icon = Icons.Filled.Menu,
-                            onClick = openSidebar,
+                // 左上角悬浮按钮：打开左侧边栏（设置页不显示，避免遮住页面标题）。
+                if (!state.isSettingsOpen) {
+                    FloatingTopBar(
+                        items = listOf(
+                            FloatingActionItem(
+                                id = "sidebar",
+                                contentDescription = "侧边栏",
+                                icon = Icons.Filled.Menu,
+                                onClick = openSidebar,
+                            ),
                         ),
-                    ),
-                    modifier = Modifier.align(Alignment.TopStart),
-                    style = surfaceFloatingStyle(),
-                )
+                        modifier = Modifier.align(Alignment.TopStart),
+                        style = surfaceFloatingStyle(),
+                    )
+                }
             }
 
             // 遮罩：位于主界面之上、侧边栏之下；仅打开时拦截点击，避免关闭状态挡住主界面交互。

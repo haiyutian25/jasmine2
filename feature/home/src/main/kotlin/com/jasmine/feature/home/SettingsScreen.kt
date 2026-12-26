@@ -100,8 +100,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppUpdateInfo
-import com.jasmine.domain.model.ChatProviderConfig
-import com.jasmine.domain.model.ChatReasoningEffortTable
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.NavigationStyle
 import kotlin.math.roundToInt
@@ -137,8 +136,8 @@ internal fun SettingsRoute(
     onDownloadUpdate: () -> Unit,
     onCancelUpdateDownload: () -> Unit,
     onInstallUpdate: (String) -> Unit,
-    onSaveConfig: (ChatProviderConfig) -> Unit,
-    onLoadReasoningEffortTable: (String, String, String) -> ChatReasoningEffortTable,
+    onSaveModelProfile: (ChatModelProfile, String?) -> Unit,
+    onDeleteModelProfile: (String) -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
     // 子页面回菜单，菜单退出设置；系统返回键与悬浮按钮走同一条路径。
@@ -177,13 +176,10 @@ internal fun SettingsRoute(
 
                     SettingsPage.PREVIEW -> SimulatedPreviewPage()
 
-                    SettingsPage.MODEL_PROVIDER -> ModelProviderPage(
-                        config = state.config,
-                        onLoadReasoningEffortTable = onLoadReasoningEffortTable,
-                        onSave = { config ->
-                            onSaveConfig(config)
-                            page = SettingsPage.MENU
-                        },
+                    SettingsPage.MODEL_PROVIDER -> ModelConfigPage(
+                        profiles = state.modelProfiles,
+                        onSave = onSaveModelProfile,
+                        onDelete = onDeleteModelProfile,
                     )
 
                     SettingsPage.UPDATE -> UpdatePage(
@@ -615,114 +611,6 @@ private fun SettingsMenuRow(
 }
 
 /** 语言：跟随系统 / 中文 / English，选中后 Activity 重建并换文案。 */
-/** 模型配置：协议、Base URL、模型名与 API Key，保存后回到设置菜单。 */
-@Composable
-private fun ModelProviderPage(
-    config: ChatProviderConfig,
-    onLoadReasoningEffortTable: (String, String, String) -> ChatReasoningEffortTable,
-    onSave: (ChatProviderConfig) -> Unit,
-) {
-    var draft by remember(config) { mutableStateOf(config) }
-    val effortTable = remember(draft.protocol, draft.baseUrl, draft.model) {
-        onLoadReasoningEffortTable(draft.protocol, draft.baseUrl, draft.model)
-    }
-    val selectedEffort = draft.reasoningEffort
-        .takeIf { value -> effortTable.options.any { it.value == value } }
-        ?: effortTable.defaultValue
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .imePadding(),
-    ) {
-        SettingsHeader(title = stringResource(R.string.settings_model_provider))
-        Column(
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.settings_model_protocol),
-                style = MaterialTheme.typography.labelLarge,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("openai", "anthropic", "gemini").forEach { protocol ->
-                    FilterChip(
-                        selected = draft.protocol == protocol,
-                        onClick = { draft = draft.copy(protocol = protocol) },
-                        label = { Text(protocol) },
-                    )
-                }
-            }
-            OutlinedTextField(
-                value = draft.baseUrl,
-                onValueChange = { draft = draft.copy(baseUrl = it) },
-                label = { Text(stringResource(R.string.settings_model_base_url)) },
-                placeholder = { Text("https://api.deepseek.com") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = draft.model,
-                onValueChange = { draft = draft.copy(model = it) },
-                label = { Text(stringResource(R.string.settings_model_name)) },
-                placeholder = { Text("deepseek-flash") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (effortTable.options.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.settings_model_reasoning_effort),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    effortTable.options.forEach { option ->
-                        FilterChip(
-                            selected = selectedEffort == option.value,
-                            onClick = { draft = draft.copy(reasoningEffort = option.value) },
-                            label = { Text(option.label) },
-                        )
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = draft.apiKey,
-                onValueChange = { draft = draft.copy(apiKey = it) },
-                label = { Text(stringResource(R.string.settings_model_api_key)) },
-                placeholder = { Text("sk-...") },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                text = stringResource(R.string.settings_model_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(
-                onClick = {
-                    onSave(
-                        draft.copy(
-                            protocol = draft.protocol.trim(),
-                            baseUrl = draft.baseUrl.trim(),
-                            model = draft.model.trim(),
-                            apiKey = draft.apiKey.trim(),
-                            reasoningEffort = selectedEffort,
-                        ),
-                    )
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.settings_model_save))
-            }
-        }
-    }
-}
-
 @Composable
 private fun LanguagePage(
     language: AppLanguage,

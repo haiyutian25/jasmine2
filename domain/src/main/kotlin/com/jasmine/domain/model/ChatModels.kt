@@ -76,5 +76,7 @@ sealed interface ChatStreamEvent {
     data class Failed(val message: String) : ChatStreamEvent
     /** 会话所属的会话 ID（新建会话时由 Rust 生成并回传）。 */
     data class ConversationStarted(val id: String) : ChatStreamEvent
+    /** 回合结束后的上下文用量快照（Rust 计算并推送）。 */
+    data class ContextUsage(val usage: ChatContextUsage) : ChatStreamEvent
     data object Completed : ChatStreamEvent
 }

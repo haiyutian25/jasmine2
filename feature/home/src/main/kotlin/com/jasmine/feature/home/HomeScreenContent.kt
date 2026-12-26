@@ -85,8 +85,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
@@ -118,6 +120,7 @@ import com.jasmine.core.designsystem.floating.FloatingTopBarStyle
 import com.jasmine.core.ui.asString
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatRole
@@ -152,6 +155,10 @@ internal fun HomeScreenContent(
     onAddAttachment: (String) -> Unit,
     onRemoveAttachment: (Int) -> Unit,
     onSaveConfig: (ChatProviderConfig) -> Unit,
+    onSaveModelProfile: (ChatModelProfile, String?) -> Unit = { _, _ -> },
+    onDeleteModelProfile: (String) -> Unit = {},
+    onSelectModel: (ChatModelProfile) -> Unit = {},
+    onSelectReasoningEffort: (String) -> Unit = {},
     onOpenSettings: () -> Unit,
     onDismissSettings: () -> Unit,
     onSelectNavigationStyle: (NavigationStyle) -> Unit,
@@ -178,8 +185,8 @@ internal fun HomeScreenContent(
             onDownloadUpdate = onDownloadUpdate,
             onCancelUpdateDownload = onCancelUpdateDownload,
             onInstallUpdate = onInstallUpdate,
-            onSaveConfig = onSaveConfig,
-            onLoadReasoningEffortTable = onLoadReasoningEffortTable,
+            onSaveModelProfile = onSaveModelProfile,
+            onDeleteModelProfile = onDeleteModelProfile,
         )
         return
     }
@@ -195,12 +202,28 @@ internal fun HomeScreenContent(
     var showSheet by rememberSaveable { mutableStateOf(false) }
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
     val composerModelName = state.config.model.trim().ifBlank { "未配置模型" }
-    val composerEffortTable = remember(state.config.protocol, state.config.baseUrl, state.config.model) {
+    val composerEffortTable = remember(state.config.protocol, state.config.baseUrl, state.config.model, state.modelProfiles) {
         onLoadReasoningEffortTable(state.config.protocol, state.config.baseUrl, state.config.model)
     }
     val composerEffort = state.config.reasoningEffort
         .trim()
         .ifBlank { composerEffortTable.defaultValue }
+    var showContextSheet by rememberSaveable { mutableStateOf(false) }
+    val activeProfile = state.modelProfiles.firstOrNull {
+        it.model == state.config.model || it.id == state.config.model
+    }
+    val contextFallbackSize = activeProfile?.let { profile ->
+        val lengths = profile.contextLengths
+            .filter { it > 0 && (profile.maxInputTokens == null || it <= profile.maxInputTokens!!) }
+            .distinct()
+            .sorted()
+        if (lengths.size >= 2) {
+            profile.defaultContextLength?.takeIf { it in lengths } ?: lengths.first()
+        } else {
+            profile.maxInputTokens
+        }
+    }
+    val contextPercent = contextUsagePercent(state.contextUsage, contextFallbackSize)
     var hint by remember { mutableStateOf("") }
     LaunchedEffect(hint) {
         if (hint.isNotEmpty()) {
@@ -342,7 +365,9 @@ internal fun HomeScreenContent(
                 onRemoveAttachment = onRemoveAttachment,
                 modelName = composerModelName,
                 levelName = composerEffort,
+                contextPercent = contextPercent,
                 onModelClick = { showModelSheet = true },
+                onContextClick = { showContextSheet = true },
             )
             Text(
                 text = hint,
@@ -447,80 +472,40 @@ internal fun HomeScreenContent(
                 )
             },
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(background)
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = composerModelName,
-                        color = fgColor,
-                        fontSize = 15.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = null,
-                        tint = fgColor,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-                if (composerEffortTable.options.isNotEmpty()) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(top = 10.dp),
-                        color = lineColor,
-                    )
-                    Text(
-                        text = "思考程度",
-                        color = mutedColor,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(background)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        composerEffortTable.options.forEach { option ->
-                            val selected = composerEffort == option.value
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(if (selected) fgColor else Color.Transparent)
-                                    .clickable {
-                                        onSaveConfig(
-                                            state.config.copy(reasoningEffort = option.value),
-                                        )
-                                    }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = option.label,
-                                    color = if (selected) background else fgColor,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            ModelPickerSheetContent(
+                profiles = state.modelProfiles,
+                config = state.config,
+                effortTable = composerEffortTable,
+                boxColor = boxColor,
+                background = background,
+                fgColor = fgColor,
+                mutedColor = mutedColor,
+                onSelectModel = onSelectModel,
+                onSelectEffort = onSelectReasoningEffort,
+            )
+        }
+    }
+    if (showContextSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showContextSheet = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = boxColor,
+            contentColor = fgColor,
+            dragHandle = {
+                Box(
+                    Modifier
+                        .padding(top = 12.dp, bottom = 20.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .background(mutedColor, RoundedCornerShape(2.dp)),
+                )
+            },
+        ) {
+            ChatContextSheetContent(
+                usage = state.contextUsage,
+                fallbackSize = contextFallbackSize,
+            )
         }
     }
 }
@@ -543,7 +528,9 @@ private fun ChatComposer(
     onRemoveAttachment: (Int) -> Unit,
     modelName: String,
     levelName: String,
+    contextPercent: Int?,
     onModelClick: () -> Unit,
+    onContextClick: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Column(
@@ -626,47 +613,105 @@ private fun ChatComposer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 0.dp),
+                    .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 只有模型按钮本身可点击，不再把整行区域作为点击热区。
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onModelClick)
-                        .padding(horizontal = 2.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        text = modelName,
-                        color = mutedColor,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (levelName.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onModelClick)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Text(
-                            text = "· $levelName",
+                            text = modelName,
                             color = mutedColor,
                             fontSize = 14.sp,
                             lineHeight = 21.sp,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 180.dp),
+                        )
+                        if (levelName.isNotBlank()) {
+                            Text(
+                                text = "· $levelName",
+                                color = mutedColor,
+                                fontSize = 14.sp,
+                                lineHeight = 21.sp,
+                                maxLines = 1,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "选择模型与思考程度",
+                            tint = mutedColor,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = "选择模型与思考程度",
-                        tint = mutedColor,
-                        modifier = Modifier.size(14.dp),
-                    )
                 }
+                ContextUsageButton(
+                    percent = contextPercent,
+                    color = mutedColor,
+                    onClick = onContextClick,
+                )
             }
         }
     }
 }
+
+@Composable
+private fun ContextUsageButton(
+    percent: Int?,
+    color: Color,
+    onClick: () -> Unit,
+) {
+    val fraction = ((percent ?: 0).coerceIn(0, 100)) / 100f
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Canvas(Modifier.size(18.dp)) {
+            val stroke = 2.5.dp.toPx()
+            val radius = (size.minDimension - stroke) / 2f
+            val center = Offset(size.width / 2f, size.height / 2f)
+            drawCircle(
+                color = color.copy(alpha = 0.25f),
+                radius = radius,
+                center = center,
+                style = Stroke(stroke),
+            )
+            if (fraction > 0f) {
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = 360f * fraction,
+                    useCenter = false,
+                    topLeft = Offset(center.x - radius, center.y - radius),
+                    size = Size(radius * 2f, radius * 2f),
+                    style = Stroke(stroke, cap = StrokeCap.Round),
+                )
+            }
+        }
+        Text(
+            text = contextPercentText(percent),
+            color = color,
+            fontSize = 14.sp,
+            lineHeight = 21.sp,
+        )
+    }
+}
+
+private fun contextPercentText(percent: Int?): String = if (percent == null) "--" else "$percent%"
 
 @Composable
 private fun CircleIconButton(
@@ -1289,6 +1334,10 @@ private fun HomeContentPreview() {
             onAddAttachment = {},
             onRemoveAttachment = {},
             onSaveConfig = {},
+            onSaveModelProfile = { _, _ -> },
+            onDeleteModelProfile = {},
+            onSelectModel = {},
+            onSelectReasoningEffort = {},
             onOpenSettings = {},
             onDismissSettings = {},
             onSelectNavigationStyle = {},

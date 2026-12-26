@@ -14,6 +14,7 @@ import com.jasmine.core.ui.decideEffectEnqueue
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
@@ -66,6 +67,7 @@ internal class HomeViewModel @Inject constructor(
         // 上次留下的安装包在这里清掉：安装器读完就不会再用它了，留着只会一直占空间。
         checkForUpdateUseCase.clearDownloadedApks()
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
+        dispatch(HomeMutation.ModelProfilesLoaded(agentChatRepository.listModelProfiles()))
         dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
         // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
         dispatch(HomeMutation.AppLanguageLoaded(appLanguageRepository.current()))
@@ -96,6 +98,10 @@ internal class HomeViewModel @Inject constructor(
                 agentChatRepository.saveConfig(event.config)
                 dispatch(HomeMutation.ConfigSaved(event.config))
             }
+            is HomeUiEvent.SaveModelProfile -> saveModelProfile(event.profile, event.previousId)
+            is HomeUiEvent.DeleteModelProfile -> deleteModelProfile(event.id)
+            is HomeUiEvent.SelectModel -> selectModel(event.profile)
+            is HomeUiEvent.SelectReasoningEffort -> selectReasoningEffort(event.effort)
             is HomeUiEvent.SendPrompt -> sendPrompt(event.text)
             is HomeUiEvent.ChatUiStateChanged -> dispatch(HomeMutation.ChatUiStateUpdated(event.id, event.state))
             HomeUiEvent.OpenSettings -> dispatch(HomeMutation.SettingsOpened)
@@ -157,7 +163,13 @@ internal class HomeViewModel @Inject constructor(
                 agentChatRepository.stream(currentConversationId, fullMessage, config).collect { event ->
                     when (event) {
                         is ChatStreamEvent.ConversationStarted -> {
+                            if (currentConversationId != null && currentConversationId != event.id) {
+                                dispatch(HomeMutation.ContextUsageUpdated(null))
+                            }
                             currentConversationId = event.id
+                        }
+                        is ChatStreamEvent.ContextUsage -> {
+                            dispatch(HomeMutation.ContextUsageUpdated(event.usage))
                         }
                         is ChatStreamEvent.Delta -> {
                             if (event.kind == ChatDeltaKind.REASONING) {
@@ -243,6 +255,7 @@ internal class HomeViewModel @Inject constructor(
         val conversation = agentChatRepository.createConversation()
         currentConversationId = conversation?.id
         dispatch(HomeMutation.ConversationCleared)
+        dispatch(HomeMutation.ContextUsageUpdated(null))
         refreshConversations()
     }
 
@@ -276,6 +289,7 @@ internal class HomeViewModel @Inject constructor(
                 },
             ),
         )
+        dispatch(HomeMutation.ContextUsageUpdated(agentChatRepository.getContextUsage(conversation.id)))
     }
 
     private fun deleteConversation(id: String) {
@@ -291,6 +305,7 @@ internal class HomeViewModel @Inject constructor(
             reasoningMessageId = null
             reasoningStartedAt = null
             dispatch(HomeMutation.ConversationCleared)
+            dispatch(HomeMutation.ContextUsageUpdated(null))
         }
     }
 
@@ -302,6 +317,76 @@ internal class HomeViewModel @Inject constructor(
     /** 供应商设置页按当前协议/端点/模型查询 Rust 思考强度档位表。 */
     fun reasoningEffortTable(protocol: String, baseUrl: String, model: String): ChatReasoningEffortTable =
         agentChatRepository.reasoningEffortTable(protocol, baseUrl, model)
+
+    /** 新增/编辑模型服务商（Rust models.json），并同步激活配置。 */
+    private fun saveModelProfile(profile: ChatModelProfile, previousId: String?) {
+        val profiles = agentChatRepository.saveModelProfile(profile, previousId)
+        dispatch(HomeMutation.ModelProfilesLoaded(profiles))
+        dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
+        normalizeActiveReasoningEffort()
+        refreshContextAfterModelChange()
+    }
+
+    /** 删除模型服务商；若删的是当前激活模型，Rust/仓库会选下一个或清空配置。 */
+    private fun deleteModelProfile(id: String) {
+        val profiles = agentChatRepository.deleteModelProfile(id)
+        dispatch(HomeMutation.ModelProfilesLoaded(profiles))
+        dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
+        normalizeActiveReasoningEffort()
+        refreshContextAfterModelChange()
+    }
+
+    /** 模型选择弹窗点击某个模型：切换为它并带出默认思考强度。 */
+    private fun selectModel(profile: ChatModelProfile) {
+        val current = uiState.value.config
+        val effort = if (current.model == profile.model && current.reasoningEffort.isNotBlank()) {
+            current.reasoningEffort
+        } else {
+            profile.defaultEffort
+        }
+        val table = agentChatRepository.reasoningEffortTable(profile.protocol, profile.baseUrl, profile.model)
+        val normalized = if (table.options.isEmpty()) {
+            effort
+        } else {
+            effort.takeIf { value -> table.options.any { it.value == value } }
+                ?: table.defaultValue.takeIf { value -> table.options.any { it.value == value } }
+                ?: table.options.first().value
+        }
+        val config = profile.toProviderConfig(normalized)
+        agentChatRepository.saveConfig(config)
+        dispatch(HomeMutation.ConfigSaved(config))
+        refreshContextAfterModelChange()
+    }
+
+    /** 切换/保存模型后，把不在 Rust 档位表中的思考强度校正为默认/首个合法档位。 */
+    private fun normalizeActiveReasoningEffort() {
+        val config = uiState.value.config
+        val table = agentChatRepository.reasoningEffortTable(config.protocol, config.baseUrl, config.model)
+        if (table.options.isEmpty()) return
+        val current = config.reasoningEffort.trim()
+        if (current.isNotBlank() && table.options.any { it.value == current }) return
+        val next = table.defaultValue.takeIf { value -> table.options.any { it.value == value } }
+            ?: table.options.first().value
+        if (next == config.reasoningEffort) return
+        val updated = config.copy(reasoningEffort = next)
+        agentChatRepository.saveConfig(updated)
+        dispatch(HomeMutation.ConfigSaved(updated))
+    }
+
+    /** 模型/上下文窗口变化后清除 Rust 缓存里的旧 contextSize，并重新投影当前会话用量。 */
+    private fun refreshContextAfterModelChange() {
+        val conversationId = currentConversationId ?: return
+        val usage = agentChatRepository.resetContextSize(conversationId)
+            ?: agentChatRepository.getContextUsage(conversationId)
+        dispatch(HomeMutation.ContextUsageUpdated(usage))
+    }
+
+    /** 模型选择弹窗的思考强度子页选择档位。 */
+    private fun selectReasoningEffort(effort: String) {
+        val config = uiState.value.config.copy(reasoningEffort = effort)
+        agentChatRepository.saveConfig(config)
+        dispatch(HomeMutation.ConfigSaved(config))
+    }
 
     /**
      * 语言写进系统后 AppCompat 会重建 Activity；重建前先把选择写进状态，

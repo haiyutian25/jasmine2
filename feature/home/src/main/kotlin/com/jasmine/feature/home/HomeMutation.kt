@@ -4,14 +4,18 @@ import com.jasmine.core.common.AppError
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.NavigationStyle
 
 internal sealed interface HomeMutation {
     data class ConfigLoaded(val config: ChatProviderConfig) : HomeMutation
     data class ConfigSaved(val config: ChatProviderConfig) : HomeMutation
+    data class ModelProfilesLoaded(val profiles: List<ChatModelProfile>) : HomeMutation
+    data class ContextUsageUpdated(val usage: ChatContextUsage?) : HomeMutation
     data class ChatInputChanged(val text: String) : HomeMutation
     data class ChatAttachmentAdded(val name: String) : HomeMutation
     data class ChatAttachmentRemoved(val index: Int) : HomeMutation

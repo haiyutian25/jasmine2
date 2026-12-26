@@ -3,9 +3,11 @@ package com.jasmine.data.agent
 import android.content.Context
 import com.jasmine.core.common.IoDispatcher
 import com.jasmine.core.logger.Logger
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortOption
 import com.jasmine.domain.model.ChatReasoningEffortTable
@@ -13,21 +15,37 @@ import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.ChatToolRecord
 import com.jasmine.domain.model.ChatTurn
+import com.jasmine.domain.model.ChatUsageByCategory
 import com.jasmine.domain.repository.AgentChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import uniffi.agent_ffi.AgentFfiException
 import uniffi.agent_ffi.AgentRuntime
+import uniffi.agent_ffi.FfiContextUsageSnapshot
 import uniffi.agent_ffi.FfiConversation
 import uniffi.agent_ffi.FfiConversationSummary
 import uniffi.agent_ffi.FfiDeltaKind
 import uniffi.agent_ffi.FfiMessage
 import uniffi.agent_ffi.FfiRole
+import uniffi.agent_ffi.FfiUsageByCategory
 import uniffi.agent_ffi.FfiSessionListener
 import uniffi.agent_ffi.FfiTurnMetrics
 import uniffi.agent_ffi.SessionHandle
@@ -52,8 +70,18 @@ class AgentChatRepositoryImpl @Inject constructor(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
     private val runtime: Result<AgentRuntime> by lazy {
-        runCatching { AgentRuntime(context.filesDir.absolutePath) }
+        
+        attempt { AgentRuntime(context.filesDir.absolutePath) }
     }
+
+    private inline fun <T> attempt(block: () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     private val activeHandle = AtomicReference<SessionHandle?>(null)
 
     override fun loadConfig(): ChatProviderConfig = ChatProviderConfig(
@@ -112,6 +140,10 @@ class AgentChatRepositoryImpl @Inject constructor(
                 close()
             }
 
+            override fun onContextUsage(snapshot: FfiContextUsageSnapshot) {
+                trySendBlocking(ChatStreamEvent.ContextUsage(snapshot.toDomain(resolveContextSize(loadConfig().model))))
+            }
+
             override fun onTurnMetrics(metrics: FfiTurnMetrics) {
                 logger.warn(
                     "Agent turn metrics: turnId=${metrics.turnId} success=${metrics.success} " +
@@ -146,6 +178,8 @@ class AgentChatRepositoryImpl @Inject constructor(
             trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
             close()
             return@callbackFlow
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             logger.error("Failed to start agent session", error)
             trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
@@ -155,18 +189,18 @@ class AgentChatRepositoryImpl @Inject constructor(
         activeHandle.set(handle)
         trySendBlocking(ChatStreamEvent.ConversationStarted(handle.conversationId()))
         awaitClose {
-            runCatching { handle.cancel() }
+            attempt { handle.cancel() }
             activeHandle.compareAndSet(handle, null)
         }
     }.flowOn(ioDispatcher)
 
     override fun cancel() {
-        activeHandle.getAndSet(null)?.let { handle -> runCatching { handle.cancel() } }
+        activeHandle.getAndSet(null)?.let { handle -> attempt { handle.cancel() } }
     }
 
     override fun listConversations(): List<ChatConversationSummary> {
         val agentRuntime = runtime.getOrNull() ?: return emptyList()
-        return runCatching {
+        return attempt {
             agentRuntime.listConversations().map { summary ->
                 summary.toDomain()
             }
@@ -178,7 +212,7 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     override fun createConversation(): ChatConversation? {
         val agentRuntime = runtime.getOrNull() ?: return null
-        return runCatching {
+        return attempt {
             agentRuntime.createConversation().toDomain()
         }.getOrElse { error ->
             logger.error("Failed to create conversation", error)
@@ -188,7 +222,7 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     override fun getConversation(id: String): ChatConversation? {
         val agentRuntime = runtime.getOrNull() ?: return null
-        return runCatching {
+        return attempt {
             agentRuntime.getConversation(id)?.toDomain()
         }.getOrElse { error ->
             logger.error("Failed to load conversation $id", error)
@@ -198,7 +232,7 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     override fun deleteConversation(id: String): Boolean {
         val agentRuntime = runtime.getOrNull() ?: return false
-        return runCatching { agentRuntime.deleteConversation(id) }.getOrElse { error ->
+        return attempt { agentRuntime.deleteConversation(id) }.getOrElse { error ->
             logger.error("Failed to delete conversation $id", error)
             false
         }
@@ -211,22 +245,274 @@ class AgentChatRepositoryImpl @Inject constructor(
     ): ChatReasoningEffortTable {
         val agentRuntime = runtime.getOrNull()
             ?: return ChatReasoningEffortTable(provider = "generic", defaultValue = "", options = emptyList())
-        return runCatching {
+        return attempt {
             val table = agentRuntime.reasoningEffortTable(
                 protocol.trim().ifBlank { "openai" },
                 baseUrl.trim(),
                 model.trim(),
             )
-            ChatReasoningEffortTable(
-                provider = table.provider,
-                defaultValue = table.defaultValue,
-                options = table.options.map { ChatReasoningEffortOption(it.value, it.label) },
-            )
+            val cleanModel = model.trim().removePrefix("custom-local:")
+            val profile = listModelProfiles().firstOrNull {
+                it.model == cleanModel || it.id == cleanModel
+            }
+            if (profile != null && profile.supportsReasoning && profile.effortLevels.isNotEmpty()) {
+                // 模型配置里选了什么档位，聊天面板就展示什么档位（含 none；Rust 档位表会过滤 none）。
+                val options = profile.effortLevels.map { ChatReasoningEffortOption(it, it) }
+                val defaultValue = profile.defaultEffort.takeIf { it in profile.effortLevels }
+                    ?: table.defaultValue.takeIf { it in profile.effortLevels }
+                    ?: options.first().value
+                ChatReasoningEffortTable(
+                    provider = table.provider,
+                    defaultValue = defaultValue,
+                    options = options,
+                )
+            } else {
+                ChatReasoningEffortTable(
+                    provider = table.provider,
+                    defaultValue = table.defaultValue,
+                    options = table.options.map { ChatReasoningEffortOption(it.value, it.label) },
+                )
+            }
         }.getOrElse { error ->
             logger.error("Failed to load reasoning effort table", error)
             ChatReasoningEffortTable(provider = "generic", defaultValue = "", options = emptyList())
         }
     }
+
+    override fun listModelProfiles(): List<ChatModelProfile> {
+        val agentRuntime = runtime.getOrNull() ?: return emptyList()
+        val result = attempt { agentRuntime.listLocalCustomModels() }.getOrElse { error ->
+            logger.error("Failed to list local custom models", error)
+            return emptyList()
+        }
+        val models = attempt { Json.parseToJsonElement(result.modelsJson).jsonArray }
+            .getOrElse { error ->
+                logger.error("Invalid local custom models json", error)
+                return emptyList()
+            }
+        val meta = loadModelMeta()
+        return models.mapNotNull { element ->
+            val obj = attempt { element.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val id = obj.stringOrNull("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val reasoning = obj["reasoning"]?.let { attempt { it.jsonObject }.getOrNull() }
+            val contextWindow = obj["contextWindow"]?.let { attempt { it.jsonObject }.getOrNull() }
+            val supportedLengths = contextWindow?.get("supportedLengths")?.let { value ->
+                attempt { value.jsonArray.mapNotNull { it.jsonPrimitive.longOrNull } }.getOrNull()
+            }.orEmpty()
+            val modelMeta = meta[id]
+            ChatModelProfile(
+                id = id,
+                providerName = obj.stringOrNull("name").orEmpty(),
+                baseUrl = obj.stringOrNull("url").orEmpty(),
+                apiKey = obj.stringOrNull("apiKey").orEmpty(),
+                model = id,
+                protocol = modelMeta?.protocol ?: "openai",
+                api = modelMeta?.api ?: "chat",
+                supportsToolCall = obj.booleanOrNull("supportsToolCall") ?: true,
+                supportsImages = obj.booleanOrNull("supportsImages") ?: false,
+                supportsReasoning = obj.booleanOrNull("supportsReasoning") ?: false,
+                onlyReasoning = obj.booleanOrNull("onlyReasoning") ?: false,
+                maxInputTokens = obj.longOrNull("maxInputTokens"),
+                maxOutputTokens = obj.longOrNull("maxOutputTokens"),
+                contextLengths = supportedLengths,
+                defaultContextLength = contextWindow?.longOrNull("defaultLength"),
+                effortLevels = reasoning?.get("supportedEfforts")?.let { value ->
+                    attempt {
+                        value.jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull }
+                    }.getOrNull()
+                }.orEmpty(),
+                defaultEffort = reasoning?.stringOrNull("defaultEffort")
+                    ?: reasoning?.stringOrNull("effort")
+                    ?: "",
+            )
+        }
+    }
+
+    override fun saveModelProfile(
+        profile: ChatModelProfile,
+        previousId: String?,
+    ): List<ChatModelProfile> {
+        val agentRuntime = runtime.getOrNull() ?: return emptyList()
+        val modelId = profile.model.trim().ifBlank { profile.id.trim() }
+        val oldId = previousId?.trim()?.ifBlank { null }
+        val defaultEffort = profile.defaultEffort.trim().let { value ->
+            if (profile.effortLevels.isEmpty() || value in profile.effortLevels) value
+            else profile.effortLevels.firstOrNull().orEmpty()
+        }
+        val payload = buildJsonObject {
+            put("id", modelId)
+            put("name", profile.providerName.trim())
+            put("url", profile.baseUrl.trim())
+            put("apiKey", profile.apiKey.trim())
+            profile.maxInputTokens?.let { put("maxInputTokens", it) }
+            profile.maxOutputTokens?.let { put("maxOutputTokens", it) }
+            put("supportsToolCall", profile.supportsToolCall)
+            put("supportsImages", profile.supportsImages)
+            put("supportsReasoning", profile.supportsReasoning)
+            if (profile.onlyReasoning) put("onlyReasoning", true)
+            if (profile.supportsReasoning) {
+                put(
+                    "reasoning",
+                    buildJsonObject {
+                        put("defaultEffort", defaultEffort)
+                        put(
+                            "supportedEfforts",
+                            buildJsonArray {
+                                profile.effortLevels.forEach { add(JsonPrimitive(it)) }
+                            },
+                        )
+                    },
+                )
+            }
+            if (profile.contextLengths.isNotEmpty()) {
+                put(
+                    "contextWindow",
+                    buildJsonObject {
+                        put(
+                            "supportedLengths",
+                            buildJsonArray {
+                                profile.contextLengths.forEach { add(JsonPrimitive(it)) }
+                            },
+                        )
+                        profile.defaultContextLength?.let { put("defaultLength", it) }
+                    },
+                )
+            }
+        }
+        attempt {
+            agentRuntime.saveLocalCustomModel(payload.toString(), oldId, true)
+        }.onFailure { error ->
+            logger.error("Failed to save local custom model $modelId", error)
+            return listModelProfiles()
+        }
+        val meta = loadModelMeta().toMutableMap()
+        if (oldId != null && oldId != modelId) meta.remove(oldId)
+        meta[modelId] = ModelMeta(profile.protocol.trim().ifBlank { "openai" }, profile.api.trim().ifBlank { "chat" })
+        saveModelMeta(meta)
+
+        // 当前激活的模型被新增（尚无激活模型）/编辑/改名时，同步激活配置。
+        val current = loadConfig()
+        if (current.model.isBlank() || current.model == oldId || current.model == modelId) {
+            val effort = current.reasoningEffort.takeIf {
+                it.isNotBlank() && (profile.effortLevels.isEmpty() || it in profile.effortLevels)
+            } ?: defaultEffort
+            saveConfig(profile.toProviderConfig(effort))
+        }
+        return listModelProfiles()
+    }
+
+    override fun deleteModelProfile(id: String): List<ChatModelProfile> {
+        val agentRuntime = runtime.getOrNull() ?: return emptyList()
+        attempt { agentRuntime.deleteLocalCustomModel(id) }.onFailure { error ->
+            logger.error("Failed to delete local custom model $id", error)
+        }
+        val meta = loadModelMeta().toMutableMap()
+        meta.remove(id)
+        saveModelMeta(meta)
+        val remaining = listModelProfiles()
+        val current = loadConfig()
+        if (current.model == id) {
+            val replacement = remaining.firstOrNull()
+            if (replacement != null) {
+                saveConfig(replacement.toProviderConfig(replacement.defaultEffort))
+            } else {
+                saveConfig(ChatProviderConfig())
+            }
+        }
+        return remaining
+    }
+
+    override fun getContextUsage(conversationId: String): ChatContextUsage? {
+        val agentRuntime = runtime.getOrNull() ?: return null
+        attempt { agentRuntime.getContextUsage(conversationId) }.getOrNull()?.let { snapshot ->
+            return snapshot.toDomain(resolveContextSize(loadConfig().model))
+        }
+        val persisted = attempt {
+            agentRuntime.getPersistedContextUsage(conversationId)
+        }.getOrNull() ?: return null
+        return ChatContextUsage(
+            conversationId = conversationId,
+            lastTokens = persisted.contextTokens,
+            contextSize = resolveContextSize(loadConfig().model),
+            usageByCategory = persisted.usageByCategory.toDomain(),
+        )
+    }
+
+    override fun resetContextSize(conversationId: String): ChatContextUsage? {
+        val agentRuntime = runtime.getOrNull() ?: return null
+        return attempt { agentRuntime.resetContextSize(conversationId) }
+            .getOrNull()
+            ?.toDomain(resolveContextSize(loadConfig().model))
+    }
+
+    private fun resolveContextSize(modelId: String): Long? {
+        if (modelId.isBlank()) return null
+        return listModelProfiles().firstOrNull { it.model == modelId || it.id == modelId }?.let { profile ->
+            val lengths = profile.contextLengths.filter { it > 0 && (profile.maxInputTokens == null || it <= profile.maxInputTokens!!) }
+                .distinct()
+                .sorted()
+            when {
+                lengths.size >= 2 -> profile.defaultContextLength?.takeIf { it in lengths } ?: lengths.first()
+                else -> profile.maxInputTokens
+            }
+        }
+    }
+
+    private fun loadModelMeta(): Map<String, ModelMeta> {
+        val raw = prefs.getString(KEY_MODEL_META, null) ?: return emptyMap()
+        return attempt {
+            Json.parseToJsonElement(raw).jsonObject.mapValues { (_, value) ->
+                val obj = value.jsonObject
+                ModelMeta(
+                    protocol = obj.stringOrNull("protocol") ?: "openai",
+                    api = obj.stringOrNull("api") ?: "chat",
+                )
+            }
+        }.getOrElse { emptyMap() }
+    }
+
+    private fun saveModelMeta(meta: Map<String, ModelMeta>) {
+        val encoded = buildJsonObject {
+            meta.forEach { (id, value) ->
+                put(
+                    id,
+                    buildJsonObject {
+                        put("protocol", value.protocol)
+                        put("api", value.api)
+                    },
+                )
+            }
+        }.toString()
+        prefs.edit().putString(KEY_MODEL_META, encoded).apply()
+    }
+
+    private fun JsonObject.stringOrNull(key: String): String? =
+        this[key]?.let { attempt { it.jsonPrimitive.contentOrNull }.getOrNull() }
+
+    private fun JsonObject.longOrNull(key: String): Long? =
+        this[key]?.let { attempt { it.jsonPrimitive.longOrNull }.getOrNull() }
+
+    private fun JsonObject.booleanOrNull(key: String): Boolean? =
+        this[key]?.let { attempt { it.jsonPrimitive.booleanOrNull }.getOrNull() }
+
+    internal data class ModelMeta(val protocol: String, val api: String)
+
+    private fun FfiUsageByCategory.toDomain(): ChatUsageByCategory = ChatUsageByCategory(
+        systemPrompt = systemPrompt,
+        conversation = conversation,
+        tools = tools,
+        mcp = mcp,
+        skills = skills,
+        version = version.toInt(),
+    )
+
+    private fun FfiContextUsageSnapshot.toDomain(fallbackSize: Long?): ChatContextUsage =
+        ChatContextUsage(
+            conversationId = conversationId,
+            lastTokens = lastTokens,
+            contextSize = contextSize ?: fallbackSize,
+            usageByCategory = usageByCategory?.toDomain(),
+        )
 
     private fun FfiConversationSummary.toDomain(): ChatConversationSummary = ChatConversationSummary(
         id = id,
@@ -296,5 +582,6 @@ class AgentChatRepositoryImpl @Inject constructor(
         const val KEY_MODEL = "model"
         const val KEY_API_KEY = "api_key"
         const val KEY_REASONING_EFFORT = "reasoning_effort"
+        const val KEY_MODEL_META = "model_meta"
     }
 }

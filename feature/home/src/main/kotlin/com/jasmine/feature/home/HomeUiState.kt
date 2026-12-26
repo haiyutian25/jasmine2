@@ -7,7 +7,9 @@ import com.jasmine.core.ui.UiText
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversationSummary
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.NavigationStyle
@@ -44,6 +46,10 @@ internal data class HomeUiState(
     val attachments: List<String> = emptyList(),
     val isSending: Boolean = false,
     val config: ChatProviderConfig = ChatProviderConfig(),
+    /** Rust models.json 中保存的模型服务商列表。 */
+    val modelProfiles: List<ChatModelProfile> = emptyList(),
+    /** 当前会话的上下文用量快照（Rust 计算并推送）。 */
+    val contextUsage: ChatContextUsage? = null,
     val isSettingsOpen: Boolean = false,
     val navigationStyle: NavigationStyle = NavigationStyle.SPRING,
     val appTheme: AppTheme = AppTheme.SYSTEM,
@@ -88,6 +94,13 @@ internal sealed interface HomeUiEvent {
     data class AddAttachment(val name: String) : HomeUiEvent
     data class RemoveAttachment(val index: Int) : HomeUiEvent
     data class SaveConfig(val config: ChatProviderConfig) : HomeUiEvent
+    data class SaveModelProfile(
+        val profile: ChatModelProfile,
+        val previousId: String? = null,
+    ) : HomeUiEvent
+    data class DeleteModelProfile(val id: String) : HomeUiEvent
+    data class SelectModel(val profile: ChatModelProfile) : HomeUiEvent
+    data class SelectReasoningEffort(val effort: String) : HomeUiEvent
     /** 动态 UI 动作（按钮/表单/@ToAssistant）触发的下一轮用户消息。 */
     data class SendPrompt(val text: String) : HomeUiEvent
     data class ChatUiStateChanged(val id: Long, val state: String) : HomeUiEvent
