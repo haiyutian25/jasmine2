@@ -59,6 +59,7 @@ internal fun ModelPickerSheetContent(
                         apiKey = config.apiKey,
                         model = config.model,
                         protocol = config.protocol,
+                        api = config.api,
                         defaultEffort = config.reasoningEffort,
                         supportsReasoning = effortTable.options.isNotEmpty(),
                         effortLevels = effortTable.options.map { it.value },
