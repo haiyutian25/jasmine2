@@ -1,0 +1,54 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/agent-protocol",
+    "crates/agent-transport",
+    "crates/agent-protocols",
+    "crates/agent-models",
+    "crates/agent-usage",
+    "crates/agent-core",
+    "crates/agent-assembler",
+    "crates/agent-runtime",
+    "crates/agent-history",
+    "crates/loops/loop-react",
+    "crates/tools/tool-echo",
+    "crates/agent-ffi",
+    "crates/uniffi-bindgen",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+rust-version = "1.85"
+
+[workspace.dependencies]
+agent-protocol = { path = "crates/agent-protocol" }
+agent-transport = { path = "crates/agent-transport" }
+agent-protocols = { path = "crates/agent-protocols" }
+agent-models = { path = "crates/agent-models" }
+agent-usage = { path = "crates/agent-usage" }
+agent-core = { path = "crates/agent-core" }
+agent-assembler = { path = "crates/agent-assembler" }
+agent-runtime = { path = "crates/agent-runtime" }
+agent-history = { path = "crates/agent-history" }
+loop-react = { path = "crates/loops/loop-react" }
+tool-echo = { path = "crates/tools/tool-echo" }
+toml = "0.8"
+semver = "1"
+sha2 = "0.11"
+uniffi = "0.33"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+bytes = "1"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "gzip"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "sync", "macros"] }
+
+[profile.release]
+panic = "unwind"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+# 注意：此处不启用 strip。UniFFI 库模式需要从 cdylib 中读取元数据生成 Kotlin 绑定，
+# 符号剥离由 Android Gradle 在生成绑定之后通过 NDK llvm-strip 执行。

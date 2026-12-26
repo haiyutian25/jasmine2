@@ -1,0 +1,2 @@
+modules = ["loop-react", "model-chat", "tool-echo", "ui-openui"]
+description = "默认组合：ReAct 循环 + 通用对话模型声明 + 简单回显工具 + 动态 UI 功能（模型协议/端点/凭据由运行时配置提供；无额外权限）"

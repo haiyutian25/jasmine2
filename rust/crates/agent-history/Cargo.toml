@@ -1,0 +1,12 @@
+[package]
+name = "agent-history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "会话历史存储：新建会话 ID、按会话保存与恢复消息、列表与删除"
+
+[dependencies]
+agent-protocol = { workspace = true }
+agent-usage = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

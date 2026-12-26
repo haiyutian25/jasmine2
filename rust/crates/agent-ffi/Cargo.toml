@@ -1,0 +1,35 @@
+[package]
+name = "agent-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["loop-react", "tool-echo", "model-chat", "ui-openui"]
+loop-react = ["dep:loop-react"]
+tool-echo = ["dep:tool-echo"]
+model-chat = []
+ui-openui = []
+
+[dependencies]
+agent-core = { workspace = true }
+agent-runtime = { workspace = true }
+agent-history = { workspace = true }
+agent-models = { workspace = true }
+agent-usage = { workspace = true }
+agent-protocol = { workspace = true }
+agent-transport = { workspace = true }
+agent-protocols = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+uniffi = { workspace = true }
+loop-react = { workspace = true, optional = true }
+tool-echo = { workspace = true, optional = true }
+
+[build-dependencies]
+agent-core = { workspace = true }
+agent-assembler = { workspace = true }
+toml = { workspace = true }

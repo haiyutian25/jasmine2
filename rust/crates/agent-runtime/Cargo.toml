@@ -1,0 +1,15 @@
+[package]
+name = "agent-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-core = { workspace = true }
+agent-protocol = { workspace = true }
+agent-transport = { workspace = true }
+agent-protocols = { workspace = true }
+agent-models = { workspace = true }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+tokio = { workspace = true }

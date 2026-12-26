@@ -1,0 +1,13 @@
+[package]
+name = "agent-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "领域协议：消息模型、供应商错误、协议标识与轮次事件端口"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

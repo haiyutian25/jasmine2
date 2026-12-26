@@ -48,7 +48,7 @@
 :docs-test           公开契约参考代码编译（ARCH-033）
 ```
 
-Rust 侧位于同级工作区 `../rust/`（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo` 模块）。Android 侧已内置编译产物：
+Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-models`、`agent-history`、`agent-usage`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo` 模块）。Android 侧已内置编译产物：
 
 - `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`
 - `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（由 `uniffi-bindgen --library` 生成的 Kotlin 绑定）
@@ -69,13 +69,14 @@ Rust 侧位于同级工作区 `../rust/`（crates：`agent-protocol`、`agent-tr
 
 ### 重新生成 Rust 与绑定
 
-在同级 `rust/` 工作区构建 Android 动态库并生成绑定：
+在仓库内 `rust/` 工作区构建 Android 动态库并生成绑定：
 
 ```bash
-cargo ndk -t arm64-v8a -P 26 -o ../android/data/src/main/jniLibs build -p agent-ffi --release
+cd rust
+cargo ndk -t arm64-v8a -P 26 -o ../data/src/main/jniLibs build -p agent-ffi --release
 cargo run -p uniffi-bindgen -- generate \
-  --library ../android/data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
-  --language kotlin --out-dir ../android/data/src/main/kotlin
+  --library ../data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
+  --language kotlin --out-dir ../data/src/main/kotlin
 ```
 
 ## 使用说明

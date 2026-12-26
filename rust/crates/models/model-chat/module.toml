@@ -1,0 +1,10 @@
+id = "model-chat"
+version = "0.1.0"
+kind = "model"
+description = "通用对话模型声明：支持 OpenAI 兼容 / Anthropic / Gemini 协议（协议、端点、模型名与凭据由运行时配置提供）"
+
+[model]
+protocols = ["openai", "anthropic", "gemini"]
+credential = "api_key"
+supports_function_calling = true
+supports_streaming = true

@@ -1,0 +1,13 @@
+[package]
+name = "agent-usage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "上下文用量分类统计：usageByCategory 估算、增量缓存、上下文预算、UsageCache 与 turn 快照"
+
+[dependencies]
+agent-core = { workspace = true }
+agent-models = { workspace = true }
+agent-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

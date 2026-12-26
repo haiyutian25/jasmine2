@@ -1,0 +1,17 @@
+[package]
+name = "agent-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "通用传输层：HTTP 客户端与 SSE 增量解析"
+
+[dependencies]
+bytes = { workspace = true }
+futures-util = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

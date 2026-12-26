@@ -1,0 +1,13 @@
+id = "tool-echo"
+version = "0.1.0"
+kind = "tool"
+description = "简单回显工具：把给定文本原样返回"
+
+[[prompts]]
+section = "policy"
+text = "回显工具不访问文件或网络，只把输入文本原样返回；需要原样复述或展示给定文本时使用它。"
+
+[[tools]]
+name = "echo"
+description = "返回给定文本的原文内容。"
+parameters = { type = "object", properties = { text = { type = "string", description = "要回显的文本内容" } }, required = ["text"], additionalProperties = false }

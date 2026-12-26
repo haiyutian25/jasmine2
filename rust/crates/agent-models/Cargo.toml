@@ -1,0 +1,11 @@
+[package]
+name = "agent-models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "自定义模型能力配置：models.json 规范化/存储与运行时控制（工具调用、图片、推理档位、输入/输出长度、温度）"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,10 @@
+[package]
+name = "agent-assembler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+agent-core = { workspace = true }
+semver = { workspace = true }
+toml = { workspace = true }

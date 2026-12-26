@@ -1,0 +1,1897 @@
+//! 组合根与 UniFFI 出口：编译期内嵌装配产物、按 feature 显式注册工具处理器、
+//! 初始化校验（指纹自校验 + 注册集合一致性）、预览查询与会话启动/取消。
+
+uniffi::setup_scaffolding!();
+
+use agent_core::Artifact;
+use agent_history::{Conversation, ConversationStore};
+use agent_models::{
+    LocalCustomModelStore, LocalCustomModels, SaveCustomModelRequest,
+    local_custom_models_file_path, strip_custom_local_model_prefix,
+};
+use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
+use agent_usage::{
+    ContextUsageSnapshot, UsageByCategory, UsageCache, UsageUpdate, build_turn_usage_snapshot,
+    compute_usage_by_category, create_incremental_usage_by_category_cache,
+    measure_incremental_usage_by_category, runtime_messages_to_history_items,
+    to_context_usage_snapshot, tool_specs_to_values,
+};
+use agent_runtime::{
+    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
+    check_session_ready, run_session_with_history_persisting, verify_artifact,
+};
+use agent_transport::{HttpClient, HttpConfig};
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/registry.rs"));
+}
+
+/// 编译期内嵌产物：预览与运行时消费同一份字节。
+const EMBEDDED_ARTIFACT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-artifact.json"));
+
+/// 结构化跨 FFI 错误：携带错误码与中文原因。
+#[derive(Debug, Clone, uniffi::Error)]
+pub enum AgentFfiError {
+    Init { code: String, detail: String },
+    Session { code: String, detail: String },
+}
+
+impl fmt::Display for AgentFfiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AgentFfiError::Init { code, detail } => write!(f, "{code}：{detail}"),
+            AgentFfiError::Session { code, detail } => write!(f, "{code}：{detail}"),
+        }
+    }
+}
+
+impl std::error::Error for AgentFfiError {}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ModuleInfo {
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ToolInfo {
+    pub name: String,
+    pub description: String,
+    pub parameters_json: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AssemblyPreview {
+    pub fingerprint: String,
+    pub format_version: u32,
+    pub assembler_version: String,
+    pub modules: Vec<ModuleInfo>,
+    pub prompt: String,
+    pub tools: Vec<ToolInfo>,
+    pub permissions: Vec<String>,
+    pub token_estimate: u32,
+    pub prompt_char_count: u32,
+    pub has_model: bool,
+    pub model_protocols: Vec<String>,
+    pub model_credential: Option<String>,
+    pub loop_max_iterations: u32,
+    pub loop_termination: String,
+}
+
+/// 历史消息角色。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRole {
+    User,
+    Assistant,
+    Tool,
+}
+
+/// 历史消息中的一次助手工具调用。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// 结构化历史消息：支持 assistant tool_calls 与工具结果回灌。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiMessage {
+    pub role: FfiRole,
+    pub content: String,
+    pub tool_calls: Vec<FfiToolCall>,
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct SessionRequest {
+    pub prompt: String,
+    /// 目标会话 ID；为空时由 Rust 新建一个会话 ID（可通过 SessionHandle 获取）。
+    pub conversation_id: Option<String>,
+    /// `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。
+    pub protocol: Option<String>,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    /// 思考强度档位（来自 `reasoning_effort_table` 的 value）；为空不指定。
+    pub reasoning_effort: Option<String>,
+}
+
+/// 思考强度选择项（由 Rust 档位表按供应商/协议给出）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiReasoningEffortOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// 某个供应商/协议对应的思考强度档位表。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiReasoningEffortTable {
+    /// 识别出的供应商标识（deepseek / openai / anthropic / gemini / generic）。
+    pub provider: String,
+    pub default_value: String,
+    pub options: Vec<FfiReasoningEffortOption>,
+}
+
+/// 本地自定义模型列表（对应扩展 `LocalCustomModelCore.list/save/delete` 的返回）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLocalCustomModels {
+    /// 规范化后的模型数组 JSON（字段名与 `models.json` 一致）。
+    pub models_json: String,
+    pub available_models: Vec<String>,
+    /// `models.json` 绝对/完整路径。
+    pub path: String,
+}
+
+/// 上下文长度候选档位（label 如 `32K` / `128K` / `1M`）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiContextWindowChoice {
+    pub label: String,
+    pub tokens: i64,
+}
+
+/// 模型能力与运行时解析结果（供上层展示/选择，与请求构造使用同一套规则）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiModelSettings {
+    pub provider: String,
+    pub supports_tool_call: bool,
+    pub supports_images: bool,
+    pub supports_reasoning: bool,
+    pub only_reasoning: bool,
+    pub is_thinking_forced: bool,
+    pub can_toggle_thinking: bool,
+    pub is_thinking: bool,
+    pub reasoning_effort: Option<String>,
+    pub max_input_tokens: Option<i64>,
+    pub max_output_tokens: Option<i64>,
+    pub temperature: Option<f64>,
+    pub context_length: Option<String>,
+    pub context_tokens: Option<i64>,
+    pub context_choices: Vec<FfiContextWindowChoice>,
+    /// `omit` / `direct`。
+    pub image_input_mode: String,
+}
+
+/// 历史会话摘要（侧边栏列表使用）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiConversationSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at_ms: u64,
+    pub message_count: u32,
+}
+
+/// 完整历史会话。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiConversation {
+    pub id: String,
+    pub title: String,
+    pub updated_at_ms: u64,
+    pub messages: Vec<FfiMessage>,
+}
+
+/// 一段流式增量的类型：正文或思考内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDeltaKind {
+    Text,
+    Reasoning,
+}
+
+/// 一轮对话的观测指标，会话结束时回调一次。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTurnMetrics {
+    pub turn_id: u64,
+    pub latency_ms: u64,
+    pub first_token_ms: Option<u64>,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_prompt_tokens: u64,
+    pub cache_write_prompt_tokens: u64,
+    pub reasoning_tokens: u64,
+    pub has_usage: bool,
+    pub retries: u32,
+    pub model_calls: u32,
+    pub tool_calls: u32,
+    pub success: bool,
+}
+
+/// 五类上下文用量（对应 usageByCategory，version=1）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiUsageByCategory {
+    pub system_prompt: i64,
+    pub conversation: i64,
+    pub tools: i64,
+    pub mcp: i64,
+    pub skills: i64,
+    pub version: u32,
+}
+
+/// 上下文用量快照（对应扩展 toContextUsageSnapshot / getContextUsage）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiContextUsageSnapshot {
+    pub conversation_id: String,
+    pub last_tokens: i64,
+    pub context_size: Option<i64>,
+    pub usage_by_category: Option<FfiUsageByCategory>,
+}
+
+/// 持久化的 context-usage 事实（会话最近一条）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiPersistedContextUsage {
+    pub context_tokens: i64,
+    pub usage_by_category: FfiUsageByCategory,
+}
+
+/// turn 用量快照（对应 agent-server buildTurnUsageSnapshot）。
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiTurnUsageSnapshot {
+    pub context_tokens: i64,
+    pub context_size: Option<i64>,
+    pub model_id: Option<String>,
+    pub usage_by_category: FfiUsageByCategory,
+    pub updated_at_ms: u64,
+}
+
+/// 会话事件回调：由 Kotlin 实现。
+#[uniffi::export(foreign)]
+pub trait FfiSessionListener: Send + Sync {
+    fn on_delta(&self, kind: FfiDeltaKind, text: String);
+    fn on_tool_call(&self, name: String, arguments: String);
+    fn on_tool_result(&self, name: String, output: String, truncated: bool, is_error: bool);
+    fn on_error(&self, code: String, message: String);
+    fn on_finished(&self);
+    fn on_turn_metrics(&self, metrics: FfiTurnMetrics);
+    /// 本轮会话结束后推送最新的上下文用量快照。
+    fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot);
+    /// 发生一次重试（`layer` 为 `request` / `stream`）。
+    fn on_retry(&self, attempt: u32, delay_ms: u64, layer: String);
+}
+
+struct FfiListenerAdapter {
+    listener: Arc<dyn FfiSessionListener>,
+}
+
+impl SessionListener for FfiListenerAdapter {
+    fn on_text_delta(&self, text: &str) {
+        self.listener.on_delta(FfiDeltaKind::Text, text.to_string());
+    }
+
+    fn on_reasoning_delta(&self, text: &str) {
+        self.listener
+            .on_delta(FfiDeltaKind::Reasoning, text.to_string());
+    }
+
+    fn on_tool_call(&self, name: &str, arguments: &str) {
+        self.listener
+            .on_tool_call(name.to_string(), arguments.to_string());
+    }
+
+    fn on_tool_result(&self, name: &str, output: &str, truncated: bool, is_error: bool) {
+        self.listener
+            .on_tool_result(name.to_string(), output.to_string(), truncated, is_error);
+    }
+
+    fn on_retry(&self, attempt: u32, delay_ms: u64, layer: &str) {
+        self.listener
+            .on_retry(attempt, delay_ms, layer.to_string());
+    }
+}
+
+struct FfiObserver {
+    listener: Arc<dyn FfiSessionListener>,
+}
+
+impl TurnObserver for FfiObserver {
+    fn on_turn_started(&self, _turn_id: u64, _input_chars: usize) {}
+
+    fn on_turn_completed(&self, _turn_id: u64, _latency_ms: u64, _usage: Option<TokenUsage>) {}
+
+    fn on_turn_failed(
+        &self,
+        _turn_id: u64,
+        _latency_ms: u64,
+        _error: &agent_protocol::ProviderError,
+    ) {
+    }
+
+    fn on_turn_metrics(&self, metrics: &TurnMetrics) {
+        self.listener.on_turn_metrics(FfiTurnMetrics {
+            turn_id: metrics.turn_id,
+            latency_ms: metrics.latency_ms,
+            first_token_ms: metrics.first_token_ms,
+            prompt_tokens: metrics.prompt_tokens,
+            completion_tokens: metrics.completion_tokens,
+            cached_prompt_tokens: metrics.cached_prompt_tokens,
+            cache_write_prompt_tokens: metrics.cache_write_prompt_tokens,
+            reasoning_tokens: metrics.reasoning_tokens,
+            has_usage: metrics.has_usage,
+            retries: metrics.retries,
+            model_calls: metrics.model_calls,
+            tool_calls: metrics.tool_calls,
+            success: metrics.success,
+        });
+    }
+}
+
+/// 增量写回会话文件：每次上下文追加消息后立即保存非 system 消息（对齐 codex rollout 逐项落盘）。
+struct FfiHistorySink {
+    store: Arc<ConversationStore>,
+    conversation_id: String,
+    save_error: Mutex<Option<String>>,
+}
+
+impl FfiHistorySink {
+    fn take_error(&self) -> Option<String> {
+        self.save_error
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+}
+
+impl HistorySink for FfiHistorySink {
+    fn on_messages(&self, messages: &[agent_protocol::Message]) {
+        let persisted: Vec<agent_protocol::Message> = messages
+            .iter()
+            .filter(|message| message.role != agent_protocol::Role::System)
+            .cloned()
+            .collect();
+        if persisted.is_empty() {
+            return;
+        }
+        if let Err(error) = self.store.save_messages(&self.conversation_id, persisted) {
+            let mut slot = self
+                .save_error
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if slot.is_none() {
+                *slot = Some(error);
+            }
+        }
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct SessionHandle {
+    cancel: agent_core::CancelToken,
+    conversation_id: String,
+}
+
+#[uniffi::export]
+impl SessionHandle {
+    /// 置位原子取消标志：在循环边界、工具执行边界与网络在途读取处检查。
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    /// 本次会话所属的会话 ID（新建会话时由 Rust 生成）。
+    pub fn conversation_id(&self) -> String {
+        self.conversation_id.clone()
+    }
+}
+
+#[derive(uniffi::Object)]
+pub struct AgentRuntime {
+    artifact: Arc<Artifact>,
+    registry: Arc<ToolRegistry>,
+    /// 组合根本次初始化只创建一次，所有会话共享同一 runtime 与 HTTP 连接池。
+    runtime: tokio::runtime::Runtime,
+    http_client: HttpClient,
+    store: Arc<ConversationStore>,
+    /// 本地自定义模型能力配置（`<storage_dir>/.codebuddy/models.json`）。
+    custom_models: LocalCustomModelStore,
+    /// 按会话保存的上下文用量缓存（对应扩展 UsageCache）。
+    usage_cache: Arc<Mutex<UsageCache>>,
+}
+
+#[uniffi::export]
+impl AgentRuntime {
+    /// FFI 初始化：注册集合一致性校验 + 内嵌产物指纹自校验 + 格式版本检查；
+    /// 任一失败返回结构化错误，拒绝提供服务。`storage_dir` 用于 Rust 侧持久化会话历史。
+    #[uniffi::constructor]
+    pub fn new(storage_dir: String) -> Result<Arc<Self>, AgentFfiError> {
+        create_runtime(EMBEDDED_ARTIFACT, PathBuf::from(storage_dir))
+    }
+
+    /// 装配预览查询：一次性解析内嵌产物，无运行时装配开销。
+    pub fn preview(&self) -> AssemblyPreview {
+        build_preview(&self.artifact)
+    }
+
+    /// 历史会话列表（按最近更新时间倒序）。
+    pub fn list_conversations(&self) -> Vec<FfiConversationSummary> {
+        self.store
+            .list()
+            .into_iter()
+            .map(|summary| FfiConversationSummary {
+                id: summary.id,
+                title: summary.title,
+                updated_at_ms: summary.updated_at_ms,
+                message_count: summary.message_count,
+            })
+            .collect()
+    }
+
+    /// 读取一个历史会话的完整消息。
+    pub fn get_conversation(&self, id: String) -> Option<FfiConversation> {
+        self.store
+            .load(&id)
+            .map(conversation_to_ffi)
+    }
+
+    /// 删除一个历史会话。
+    pub fn delete_conversation(&self, id: String) -> bool {
+        self.store.delete(&id)
+    }
+
+    /// 预分配一个草稿会话（对齐 codex `thread/start` 的延迟物化）：
+    /// 返回会话 ID 与空消息，不落盘、不出现在历史列表；首次保存消息时才物化。
+    pub fn create_conversation(&self) -> FfiConversation {
+        conversation_to_ffi(self.store.reserve())
+    }
+
+    /// 查询当前供应商/协议配置下可选的思考强度档位（表的唯一来源在 Rust 协议层）：
+    /// 若 `model` 在本地 `models.json` 中配置了能力（supportsReasoning / reasoning.supportedEfforts），
+    /// 则以模型配置为准；否则退回按供应商/协议识别的目录档位表。
+    pub fn reasoning_effort_table(
+        &self,
+        protocol: String,
+        base_url: String,
+        model: String,
+    ) -> FfiReasoningEffortTable {
+        let config = self
+            .custom_models
+            .find_model(strip_custom_local_model_prefix(&model))
+            .ok()
+            .flatten();
+        let table = agent_protocols::reasoning::table_for_model(
+            &protocol,
+            &base_url,
+            &model,
+            config.as_ref(),
+        );
+        FfiReasoningEffortTable {
+            provider: table.provider,
+            default_value: table.default_value,
+            options: table
+                .options
+                .into_iter()
+                .map(|option| FfiReasoningEffortOption {
+                    value: option.value,
+                    label: option.label,
+                })
+                .collect(),
+        }
+    }
+
+    /// 本地自定义模型文件路径（`<storage_dir>/.codebuddy/models.json`）。
+    pub fn local_custom_models_path(&self) -> String {
+        self.custom_models.path_string()
+    }
+
+    /// 列出规范化后的本地自定义模型。
+    pub fn list_local_custom_models(&self) -> Result<FfiLocalCustomModels, AgentFfiError> {
+        self.custom_models
+            .list()
+            .map(local_custom_models_to_ffi)
+            .map_err(|error| AgentFfiError::Session {
+                code: "E_CUSTOM_MODEL".to_string(),
+                detail: error.to_string(),
+            })
+    }
+
+    /// 保存（新增或覆盖）一个自定义模型能力配置；`model_json` 为模型对象 JSON。
+    pub fn save_local_custom_model(
+        &self,
+        model_json: String,
+        previous_id: Option<String>,
+        visible: Option<bool>,
+    ) -> Result<FfiLocalCustomModels, AgentFfiError> {
+        let model: serde_json::Value =
+            serde_json::from_str(&model_json).map_err(|error| AgentFfiError::Session {
+                code: "E_CUSTOM_MODEL".to_string(),
+                detail: format!("模型配置不是合法 JSON：{error}"),
+            })?;
+        self.custom_models
+            .save(SaveCustomModelRequest {
+                model,
+                previous_id,
+                visible,
+            })
+            .map(local_custom_models_to_ffi)
+            .map_err(|error| AgentFfiError::Session {
+                code: "E_CUSTOM_MODEL".to_string(),
+                detail: error.to_string(),
+            })
+    }
+
+    /// 删除一个本地自定义模型。
+    pub fn delete_local_custom_model(
+        &self,
+        id: String,
+    ) -> Result<FfiLocalCustomModels, AgentFfiError> {
+        self.custom_models
+            .delete(&id)
+            .map(local_custom_models_to_ffi)
+            .map_err(|error| AgentFfiError::Session {
+                code: "E_CUSTOM_MODEL".to_string(),
+                detail: error.to_string(),
+            })
+    }
+
+    /// 解析某个模型的能力与运行时设置（与 `start_session` 构造请求使用同一套 Rust 规则）：
+    /// 工具调用/图片开关、推理开关与档位 clamp、最大输入/输出 token、温度、上下文长度候选与预算。
+    pub fn model_runtime_settings(
+        &self,
+        protocol: String,
+        base_url: String,
+        model: String,
+        reasoning_effort: Option<String>,
+        context_length: Option<String>,
+    ) -> FfiModelSettings {
+        let clean_model = strip_custom_local_model_prefix(model.trim());
+        let config = self
+            .custom_models
+            .find_model(clean_model)
+            .ok()
+            .flatten();
+        let provider = agent_protocols::reasoning::table_for_model(
+            &protocol,
+            &base_url,
+            &model,
+            config.as_ref(),
+        )
+        .provider;
+        let context_resolution = config
+            .as_ref()
+            .map(agent_models::resolve_model_context_window)
+            .unwrap_or_default();
+        let Some(config) = config else {
+            return FfiModelSettings {
+                provider,
+                supports_tool_call: true,
+                supports_images: true,
+                supports_reasoning: false,
+                only_reasoning: false,
+                is_thinking_forced: false,
+                can_toggle_thinking: false,
+                is_thinking: false,
+                reasoning_effort: None,
+                max_input_tokens: None,
+                max_output_tokens: agent_models::resolve_max_output_tokens(None, None, false),
+                temperature: None,
+                context_length: None,
+                context_tokens: None,
+                context_choices: Vec::new(),
+                image_input_mode: "direct".to_string(),
+            };
+        };
+        let requested = reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let is_none = requested
+            .map(|value| value.eq_ignore_ascii_case("none"))
+            .unwrap_or(false);
+        let overrides = if is_none && agent_models::can_disable_thinking(&config) {
+            agent_models::ThinkingOverrides {
+                is_thinking: Some(false),
+                reasoning_effort: None,
+            }
+        } else if let Some(requested) = requested.filter(|_| !is_none) {
+            agent_models::ThinkingOverrides {
+                is_thinking: Some(true),
+                reasoning_effort: Some(requested.to_string()),
+            }
+        } else {
+            agent_models::ThinkingOverrides::default()
+        };
+        let runtime = agent_models::resolve_model_settings(
+            &config,
+            &overrides,
+            context_length.as_deref(),
+        );
+        let image_input_mode = match agent_models::get_image_input_mode(Some(&config)) {
+            agent_models::ImageInputMode::Omit => "omit",
+            agent_models::ImageInputMode::Direct => "direct",
+            agent_models::ImageInputMode::Relay => "relay",
+        }
+        .to_string();
+        FfiModelSettings {
+            provider,
+            supports_tool_call: agent_models::is_model_tool_capable(&config),
+            supports_images: config.supports_images != Some(false),
+            supports_reasoning: config.supports_reasoning == Some(true),
+            only_reasoning: config.only_reasoning == Some(true),
+            is_thinking_forced: agent_models::is_thinking_forced(&config),
+            can_toggle_thinking: agent_models::can_toggle_thinking(&config),
+            is_thinking: runtime.is_thinking,
+            reasoning_effort: runtime.reasoning_effort,
+            max_input_tokens: config.max_input_tokens,
+            max_output_tokens: agent_models::resolve_max_output_tokens(Some(&config), None, true),
+            temperature: agent_models::resolve_model_temperature(&config, true),
+            context_length: runtime.context_length,
+            context_tokens: runtime.context_tokens,
+            context_choices: context_resolution
+                .choices
+                .into_iter()
+                .map(|choice| FfiContextWindowChoice {
+                    label: choice.label,
+                    tokens: choice.tokens,
+                })
+                .collect(),
+            image_input_mode,
+        }
+    }
+
+    /// 直接按还原规则计算 usageByCategory（系统提示词 + 工具 JSON 数组 + 历史条目 JSON 数组 + 当前上下文 token）。
+    pub fn compute_usage_by_category(
+        &self,
+        system_prompt: String,
+        tools_json: String,
+        history_json: String,
+        total_tokens: i64,
+    ) -> Result<FfiUsageByCategory, AgentFfiError> {
+        let tools: Vec<serde_json::Value> =
+            serde_json::from_str(&tools_json).map_err(|error| AgentFfiError::Session {
+                code: "E_USAGE_CONFIG".to_string(),
+                detail: format!("tools_json 不是合法 JSON 数组：{error}"),
+            })?;
+        let history: Vec<serde_json::Value> =
+            serde_json::from_str(&history_json).map_err(|error| AgentFfiError::Session {
+                code: "E_USAGE_CONFIG".to_string(),
+                detail: format!("history_json 不是合法 JSON 数组：{error}"),
+            })?;
+        Ok(usage_by_category_to_ffi(compute_usage_by_category(
+            &system_prompt,
+            &tools,
+            &history,
+            total_tokens,
+        )))
+    }
+
+    /// 读取某会话当前的上下文用量快照（usageCache）。
+    pub fn get_context_usage(&self, conversation_id: String) -> Option<FfiContextUsageSnapshot> {
+        let cache = self
+            .usage_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let entry = cache.get(&conversation_id)?;
+        to_context_usage_snapshot(&conversation_id, entry).map(context_snapshot_to_ffi)
+    }
+
+    /// 清除某会话的上下文用量缓存。
+    pub fn clear_context_usage(&self, conversation_id: String) {
+        let mut cache = self
+            .usage_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.clear(Some(&conversation_id));
+    }
+
+    /// 上下文窗口变化时清除缓存中的 contextSize，并返回剩余快照。
+    pub fn reset_context_size(&self, conversation_id: String) -> Option<FfiContextUsageSnapshot> {
+        let mut cache = self
+            .usage_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.invalidate_context_size(&conversation_id, agent_protocol::now_millis());
+        let entry = cache.get(&conversation_id)?;
+        to_context_usage_snapshot(&conversation_id, entry).map(context_snapshot_to_ffi)
+    }
+
+    /// 读取某会话最近一条持久化的 context-usage 事实。
+    pub fn get_persisted_context_usage(
+        &self,
+        conversation_id: String,
+    ) -> Option<FfiPersistedContextUsage> {
+        let facts = self.store.load_context_usage(&conversation_id)?;
+        let fact = facts.last()?;
+        Some(FfiPersistedContextUsage {
+            context_tokens: fact.context_tokens,
+            usage_by_category: usage_by_category_to_ffi(fact.usage_by_category),
+        })
+    }
+
+    /// 基于当前会话历史、装配产物与模型配置构建 turn 用量快照（不写入缓存）。
+    pub fn conversation_turn_usage(
+        &self,
+        conversation_id: String,
+        context_used: i64,
+        model_id: Option<String>,
+    ) -> Result<Option<FfiTurnUsageSnapshot>, AgentFfiError> {
+        let Some(conversation) = self.store.load(&conversation_id) else {
+            return Ok(None);
+        };
+        let history = runtime_messages_to_history_items(&conversation.messages);
+        let tools = tool_specs_to_values(&self.artifact.tools);
+        let request_model = model_id
+            .as_deref()
+            .map(|value| strip_custom_local_model_prefix(value.trim()).to_string());
+        let snapshot = build_turn_usage_snapshot(
+            &self.artifact.prompt,
+            &tools,
+            &history,
+            Some(context_used),
+            None,
+            request_model.as_deref(),
+        );
+        let Some(snapshot) = snapshot else {
+            return Ok(None);
+        };
+        let context_size = request_model
+            .as_deref()
+            .and_then(|id| self.custom_models.find_model(id).ok().flatten())
+            .and_then(|model| agent_models::resolve_session_context_budget(None, &model));
+        Ok(Some(FfiTurnUsageSnapshot {
+            context_tokens: snapshot.context_tokens,
+            context_size,
+            model_id: snapshot.model_id,
+            usage_by_category: usage_by_category_to_ffi(snapshot.usage_by_category),
+            updated_at_ms: agent_protocol::now_millis(),
+        }))
+    }
+
+    /// 生成一个新的会话 ID（仅预分配 ID，不落盘；新建对话请用 `create_conversation`）。
+    pub fn new_conversation_id(&self) -> String {
+        self.store.new_conversation_id()
+    }
+
+    /// 启动会话：立即返回句柄；流式输出与错误经监听器回调。
+    ///
+    /// `conversation_id` 为已有会话时从其历史继续；为已预分配的草稿会话时视作新会话；
+    /// 其余不存在的 ID 返回 `E_CONVERSATION_NOT_FOUND`（对齐 codex `thread/resume`）。
+    /// 为空时由 Rust 预分配草稿会话（对齐 `thread/start`）。消息在上下文每次追加后
+    /// 增量写回存储，草稿会话在第一条消息写入时才落盘。
+    pub fn start_session(
+        &self,
+        request: SessionRequest,
+        listener: Arc<dyn FfiSessionListener>,
+    ) -> Result<Arc<SessionHandle>, AgentFfiError> {
+        let mut runtime_config = RuntimeConfig {
+            protocol: request.protocol,
+            base_url: request.base_url,
+            api_key: request.api_key,
+            model: request.model,
+            reasoning_effort: request.reasoning_effort,
+            model_config: None,
+            tool_timeout_ms: None,
+        };
+        let model_id = strip_custom_local_model_prefix(runtime_config.model.trim()).to_string();
+        let model_config = self
+            .custom_models
+            .find_model(&model_id)
+            .map_err(|error| AgentFfiError::Session {
+                code: "E_MODEL_CONFIG".to_string(),
+                detail: error.to_string(),
+            })?;
+        if let Some(config) = &model_config {
+            if let Some(url) = config
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                runtime_config.base_url = url.to_string();
+            }
+            if let Some(api_key) = config
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                runtime_config.api_key = api_key.to_string();
+            }
+            runtime_config.model = config.id.clone();
+            runtime_config.model_config = Some(config.clone());
+        } else {
+            runtime_config.model = model_id;
+        }
+        check_session_ready(&self.artifact, &runtime_config).map_err(|error| {
+            AgentFfiError::Session {
+                code: error.code,
+                detail: error.message,
+            }
+        })?;
+        let (conversation_id, history) = match request.conversation_id {
+            Some(id) if !id.trim().is_empty() => {
+                let id = id.trim().to_string();
+                if !agent_history::validate_id(&id) {
+                    return Err(AgentFfiError::Session {
+                        code: "E_INVALID_CONVERSATION".to_string(),
+                        detail: format!("非法的会话 ID：{id}"),
+                    });
+                }
+                match self.store.load(&id) {
+                    Some(conversation) => (id, conversation.messages),
+                    None if self.store.is_pending(&id) => (id, Vec::new()),
+                    None => {
+                        return Err(AgentFfiError::Session {
+                            code: "E_CONVERSATION_NOT_FOUND".to_string(),
+                            detail: format!("会话不存在：{id}"),
+                        });
+                    }
+                }
+            }
+            _ => {
+                let conversation = self.store.reserve();
+                (conversation.id, Vec::new())
+            }
+        };
+        let provider = HttpProvider::shared(
+            runtime_config.protocol.as_deref(),
+            &runtime_config.base_url,
+            &runtime_config.api_key,
+            &runtime_config.model,
+            self.http_client.clone(),
+            RetryConfig::default(),
+            self.runtime.handle().clone(),
+        )
+        .map_err(|error| AgentFfiError::Session {
+            code: "E_MODEL_CONFIG".to_string(),
+            detail: error.to_string(),
+        })?
+        .with_model_config(runtime_config.model_config.clone());
+
+        let artifact = Arc::clone(&self.artifact);
+        let registry = Arc::clone(&self.registry);
+        let store = Arc::clone(&self.store);
+        let usage_cache = Arc::clone(&self.usage_cache);
+        let cancel = agent_core::CancelToken::new();
+        let handle = Arc::new(SessionHandle {
+            cancel: cancel.clone(),
+            conversation_id: conversation_id.clone(),
+        });
+        let prompt = request.prompt;
+
+        self.runtime.spawn_blocking(move || {
+            let adapter = FfiListenerAdapter {
+                listener: Arc::clone(&listener),
+            };
+            let observer = FfiObserver {
+                listener: Arc::clone(&listener),
+            };
+            let tool_values = tool_specs_to_values(&artifact.tools);
+            let mut incremental_cache = create_incremental_usage_by_category_cache(
+                conversation_id.clone(),
+                None,
+                &artifact.prompt,
+                &tool_values,
+            );
+            let sink = FfiHistorySink {
+                store: Arc::clone(&store),
+                conversation_id: conversation_id.clone(),
+                save_error: Mutex::new(None),
+            };
+            let outcome = run_session_with_history_persisting(
+                &artifact,
+                &registry,
+                &provider,
+                &runtime_config,
+                &history,
+                &prompt,
+                &adapter,
+                Some(&observer),
+                &cancel,
+                &sink,
+            );
+            let mut context_snapshot = None;
+            if let Some(latest) = outcome.latest_usage {
+                let used = latest.prompt_tokens as i64;
+                let history_items = runtime_messages_to_history_items(&outcome.messages);
+                let category =
+                    measure_incremental_usage_by_category(&mut incremental_cache, &history_items, used);
+                let context_size = runtime_config
+                    .model_config
+                    .as_ref()
+                    .and_then(|model| agent_models::resolve_session_context_budget(None, model));
+                let now = agent_protocol::now_millis();
+                let update = UsageUpdate {
+                    input_tokens: Some(used),
+                    output_tokens: Some(0),
+                    last_tokens: Some(used),
+                    context_size,
+                    usage_by_category: Some(category),
+                    ..Default::default()
+                };
+                let entry = {
+                    let mut cache = usage_cache
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    // 对齐扩展 syncContextWindowInQueue / doApplySessionModel：新回合先清除旧 contextSize 再写入本次预算。
+                    cache.invalidate_context_size(&conversation_id, now);
+                    cache.update(&conversation_id, &update, now)
+                };
+                context_snapshot = to_context_usage_snapshot(&conversation_id, &entry)
+                    .map(context_snapshot_to_ffi);
+                let sequence = CONTEXT_USAGE_FACT_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+                let fact = agent_history::ContextUsageFact {
+                    id: format!("context-usage-{now}-{sequence}"),
+                    parent_id: None,
+                    timestamp: now,
+                    context_tokens: used,
+                    usage_by_category: category,
+                };
+                let _ = store.append_context_usage(&conversation_id, fact);
+            }
+            if let Some(snapshot) = &context_snapshot {
+                listener.on_context_usage(snapshot.clone());
+            }
+            match outcome.result {
+                Ok(()) => {
+                    if let Some(error) = sink.take_error() {
+                        listener.on_error("E_CONVERSATION_SAVE".to_string(), error);
+                    }
+                    listener.on_finished();
+                }
+                Err(error) => {
+                    listener.on_error(error.code, error.message);
+                    listener.on_finished();
+                }
+            }
+        });
+
+        Ok(handle)
+    }
+}
+
+fn message_to_ffi(message: agent_protocol::Message) -> FfiMessage {
+    let role = match message.role {
+        agent_protocol::Role::User => FfiRole::User,
+        agent_protocol::Role::Assistant => FfiRole::Assistant,
+        agent_protocol::Role::Tool => FfiRole::Tool,
+        agent_protocol::Role::System => FfiRole::User,
+    };
+    FfiMessage {
+        role,
+        content: message.content,
+        tool_calls: message
+            .tool_calls
+            .into_iter()
+            .map(|call| FfiToolCall {
+                id: call.id,
+                name: call.name,
+                arguments: call.arguments,
+            })
+            .collect(),
+        tool_call_id: message.tool_call_id,
+    }
+}
+
+fn local_custom_models_to_ffi(response: LocalCustomModels) -> FfiLocalCustomModels {
+    let models_json = serde_json::to_string(&response.models)
+        .unwrap_or_else(|_| "[]".to_string());
+    FfiLocalCustomModels {
+        models_json,
+        available_models: response.available_models.unwrap_or_default(),
+        path: response.path,
+    }
+}
+
+fn conversation_to_ffi(conversation: Conversation) -> FfiConversation {
+    FfiConversation {
+        id: conversation.id,
+        title: conversation.title,
+        updated_at_ms: conversation.updated_at_ms,
+        messages: conversation
+            .messages
+            .into_iter()
+            .filter(|message| message.role != agent_protocol::Role::System)
+            .map(message_to_ffi)
+            .collect(),
+    }
+}
+
+fn usage_by_category_to_ffi(value: UsageByCategory) -> FfiUsageByCategory {
+    FfiUsageByCategory {
+        system_prompt: value.system_prompt,
+        conversation: value.conversation,
+        tools: value.tools,
+        mcp: value.mcp,
+        skills: value.skills,
+        version: value.version,
+    }
+}
+
+fn context_snapshot_to_ffi(snapshot: ContextUsageSnapshot) -> FfiContextUsageSnapshot {
+    FfiContextUsageSnapshot {
+        conversation_id: snapshot.conversation_id,
+        last_tokens: snapshot.last_tokens,
+        context_size: snapshot.context_size,
+        usage_by_category: snapshot.usage_by_category.map(usage_by_category_to_ffi),
+    }
+}
+
+static CONTEXT_USAGE_FACT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn create_runtime(bytes: &[u8], storage_dir: PathBuf) -> Result<Arc<AgentRuntime>, AgentFfiError> {
+    let runtime = AgentRuntime::from_bytes(bytes, storage_dir)?;
+    Ok(Arc::new(runtime))
+}
+
+impl AgentRuntime {
+    fn from_bytes(bytes: &[u8], storage_dir: PathBuf) -> Result<AgentRuntime, AgentFfiError> {
+        let artifact = verify_artifact(bytes).map_err(|error| AgentFfiError::Init {
+            code: error.code,
+            detail: error.message,
+        })?;
+
+        let registry = explicit_registry();
+        verify_registry_consistency(
+            generated::GENERATED_TOOL_MODULE_IDS,
+            &registry.registered_module_ids(),
+        )
+        .map_err(|message| AgentFfiError::Init {
+            code: "E_REGISTRY_MISMATCH".to_string(),
+            detail: message,
+        })?;
+
+        for tool in &artifact.tools {
+            if registry.handler(&tool.name).is_none() {
+                return Err(AgentFfiError::Init {
+                    code: "E_TOOL_NOT_FOUND".to_string(),
+                    detail: format!("产物声明工具 {}，但运行期注册表中没有对应处理器", tool.name),
+                });
+            }
+        }
+
+        // 回环稳定性：内嵌产物字节必须等于解析后按同一规范化规则再序列化的字节。
+        if artifact.canonical_bytes() != bytes {
+            return Err(AgentFfiError::Init {
+                code: "E_ARTIFACT_FORMAT".to_string(),
+                detail: "产物字节与规范化再序列化结果不一致".to_string(),
+            });
+        }
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("agent-runtime")
+            .enable_all()
+            .build()
+            .map_err(|error| AgentFfiError::Init {
+                code: "E_RUNTIME".to_string(),
+                detail: format!("创建异步运行时失败：{error}"),
+            })?;
+        let http_client = HttpClient::with_config(HttpConfig::default()).map_err(|error| {
+            AgentFfiError::Init {
+                code: "E_TRANSPORT".to_string(),
+                detail: format!("创建 HTTP 客户端失败：{error}"),
+            }
+        })?;
+        let custom_models =
+            LocalCustomModelStore::new(local_custom_models_file_path(&storage_dir, false));
+        let store = ConversationStore::new(storage_dir.join("conversations")).map_err(|error| {
+            AgentFfiError::Init {
+                code: "E_HISTORY_STORAGE".to_string(),
+                detail: error,
+            }
+        })?;
+
+        Ok(AgentRuntime {
+            artifact: Arc::new(artifact),
+            registry: Arc::new(registry),
+            runtime,
+            http_client,
+            store: Arc::new(store),
+            custom_models,
+            usage_cache: Arc::new(Mutex::new(UsageCache::new())),
+        })
+    }
+}
+
+/// 显式注册表（组合根）：以 feature 条件注册各 Tool 模块，不使用链接期自动注册。
+fn explicit_registry() -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    #[cfg(feature = "tool-echo")]
+    registry.register_module("tool-echo", tool_echo::tool_handlers());
+    registry
+}
+
+/// 注册一致性守护：生成注册表标识集合必须与显式注册集合相等。
+fn verify_registry_consistency(generated: &[&str], explicit: &[String]) -> Result<(), String> {
+    let generated_set: BTreeSet<&str> = generated.iter().copied().collect();
+    let explicit_set: BTreeSet<&str> = explicit.iter().map(String::as_str).collect();
+    if generated_set == explicit_set {
+        Ok(())
+    } else {
+        Err(format!(
+            "生成注册表集合 {:?} 与显式注册集合 {:?} 不一致",
+            generated_set, explicit_set
+        ))
+    }
+}
+
+fn build_preview(artifact: &Artifact) -> AssemblyPreview {
+    let prompt_char_count = artifact.prompt.chars().count() as u32;
+    AssemblyPreview {
+        fingerprint: artifact.fingerprint.clone(),
+        format_version: artifact.format_version,
+        assembler_version: artifact.assembler_version.clone(),
+        modules: artifact
+            .modules
+            .iter()
+            .map(|module| ModuleInfo {
+                id: module.id.clone(),
+                version: module.version.clone(),
+            })
+            .collect(),
+        prompt: artifact.prompt.clone(),
+        tools: artifact
+            .tools
+            .iter()
+            .map(|tool| ToolInfo {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                parameters_json: tool.parameters.canonical_string(),
+            })
+            .collect(),
+        permissions: artifact.permissions.clone(),
+        token_estimate: prompt_char_count.div_ceil(4),
+        prompt_char_count,
+        has_model: artifact.model_decl.is_some(),
+        model_protocols: artifact
+            .model_decl
+            .as_ref()
+            .map(|model| model.protocols.clone())
+            .unwrap_or_default(),
+        model_credential: artifact
+            .model_decl
+            .as_ref()
+            .map(|model| model.credential.clone()),
+        loop_max_iterations: artifact.loop_decl.max_iterations,
+        loop_termination: artifact.loop_decl.termination.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_storage(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "agent-ffi-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn embedded_artifact_verifies_and_round_trips() {
+        let runtime =
+            AgentRuntime::new(temp_storage("embedded").to_string_lossy().to_string())
+                .expect("内嵌产物必须通过初始化校验");
+        let artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
+        assert_eq!(
+            artifact.canonical_bytes(),
+            EMBEDDED_ARTIFACT,
+            "产物字节回环必须逐字节相等"
+        );
+        assert_eq!(runtime.preview().format_version, agent_core::FORMAT_VERSION);
+        assert!(artifact.verify_fingerprint().is_ok());
+    }
+
+    #[test]
+    fn tampered_artifact_is_rejected() {
+        // 篡改提示词但未更新指纹 → 初始化必须拒绝服务。
+        let text = std::str::from_utf8(EMBEDDED_ARTIFACT).unwrap().to_string();
+        let tampered = text.replacen("Android 上的 Agent", "被篡改 Agent", 1);
+        assert_ne!(tampered, text);
+        let error = AgentRuntime::from_bytes(tampered.as_bytes(), temp_storage("tamper"))
+            .err()
+            .unwrap();
+        match error {
+            AgentFfiError::Init { code, .. } => assert_eq!(code, "E_ARTIFACT_FINGERPRINT"),
+            other => panic!("期望指纹错误，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unsupported_format_version_is_rejected() {
+        let artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
+        let mut changed = artifact.clone();
+        changed.format_version = 99;
+        changed = changed.finalize();
+        let bytes = changed.canonical_bytes();
+        let error = AgentRuntime::from_bytes(&bytes, temp_storage("format"))
+            .err()
+            .unwrap();
+        match error {
+            AgentFfiError::Init { code, .. } => assert_eq!(code, "E_ARTIFACT_FORMAT"),
+            other => panic!("期望格式版本错误，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn registry_consistency_reports_mismatch() {
+        assert!(verify_registry_consistency(&["tool-echo"], &["tool-echo".to_string()]).is_ok());
+        // 负例：故意遗漏一个注册项必须报错。
+        assert!(
+            verify_registry_consistency(&["tool-echo", "tool-extra"], &["tool-echo".to_string()])
+                .is_err()
+        );
+        assert!(verify_registry_consistency(&[], &["tool-echo".to_string()]).is_err());
+    }
+
+    #[test]
+    fn generated_registry_matches_explicit_registration() {
+        let registry = explicit_registry();
+        verify_registry_consistency(
+            generated::GENERATED_TOOL_MODULE_IDS,
+            &registry.registered_module_ids(),
+        )
+        .expect("默认构建下生成注册表与显式注册必须一致");
+        // 默认组合只含 tool-echo，产物工具全部有处理器。
+        let artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
+        assert!(
+            artifact
+                .modules
+                .iter()
+                .any(|module| module.id == "loop-react")
+        );
+        assert!(
+            artifact
+                .modules
+                .iter()
+                .any(|module| module.id == "tool-echo")
+        );
+        assert!(
+            artifact
+                .modules
+                .iter()
+                .any(|module| module.id == "model-chat")
+        );
+        assert!(artifact.model_decl.is_some(), "默认组合包含 Model 模块以提供对话能力");
+        for tool in &artifact.tools {
+            assert!(registry.handler(&tool.name).is_some());
+        }
+    }
+
+    #[test]
+    fn preview_contains_all_sections_and_model_missing_reports_structured_error() {
+        let runtime =
+            AgentRuntime::new(temp_storage("preview").to_string_lossy().to_string()).unwrap();
+        let preview = runtime.preview();
+        assert!(preview.prompt.contains("Android 上的 Agent"));
+        assert!(preview.prompt.contains("## 可用工具"));
+        assert!(preview.prompt.contains("### echo"));
+        assert_eq!(preview.modules.len(), 4);
+        assert!(
+            preview.prompt.contains("openui-lang"),
+            "默认组合包含动态 UI 模块时，其提示词必须编入最终系统提示词"
+        );
+        assert_eq!(preview.tools.len(), 1);
+        assert!(preview.permissions.is_empty());
+        assert!(preview.has_model);
+        assert_eq!(
+            preview.model_protocols,
+            vec!["openai".to_string(), "anthropic".to_string(), "gemini".to_string()]
+        );
+        assert!(preview.token_estimate > 0);
+
+        // 不含 Model 模块的组合必须返回结构化错误，不静默失败。
+        let mut no_model_artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
+        no_model_artifact.model_decl = None;
+        let no_model_artifact = no_model_artifact.finalize();
+        let no_model_runtime =
+            AgentRuntime::from_bytes(&no_model_artifact.canonical_bytes(), temp_storage("nomodel"))
+                .unwrap();
+        let listener = Arc::new(NoopListener);
+        let request = SessionRequest {
+            prompt: "你好".to_string(),
+            conversation_id: None,
+            protocol: Some("openai".to_string()),
+            base_url: "https://example.com/v1".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "demo".to_string(),
+            reasoning_effort: None,
+        };
+        let error = match no_model_runtime.start_session(request, listener) {
+            Ok(_) => panic!("不含 Model 模块的组合，启动会话必须返回结构化错误"),
+            Err(error) => error,
+        };
+        match error {
+            AgentFfiError::Session { code, .. } => assert_eq!(code, "E_NO_MODEL"),
+            other => panic!("期望 E_NO_MODEL，实际 {other:?}"),
+        }
+    }
+
+    struct NoopListener;
+
+    impl FfiSessionListener for NoopListener {
+        fn on_delta(&self, _kind: FfiDeltaKind, _text: String) {}
+        fn on_tool_call(&self, _name: String, _arguments: String) {}
+        fn on_tool_result(
+            &self,
+            _name: String,
+            _output: String,
+            _truncated: bool,
+            _is_error: bool,
+        ) {
+        }
+        fn on_error(&self, _code: String, _message: String) {}
+        fn on_finished(&self) {}
+        fn on_turn_metrics(&self, _metrics: FfiTurnMetrics) {}
+        fn on_context_usage(&self, _snapshot: FfiContextUsageSnapshot) {}
+        fn on_retry(&self, _attempt: u32, _delay_ms: u64, _layer: String) {}
+    }
+
+    #[derive(Debug)]
+    enum SessionEvent {
+        Delta(FfiDeltaKind, String),
+        ToolCall(String, String),
+        ToolResult {
+            name: String,
+            output: String,
+            truncated: bool,
+            is_error: bool,
+        },
+        Error(String, String),
+        Finished,
+        TurnMetrics(FfiTurnMetrics),
+        ContextUsage(FfiContextUsageSnapshot),
+        Retry(u32, u64, String),
+    }
+
+    struct ChannelListener {
+        sender: std::sync::mpsc::Sender<SessionEvent>,
+    }
+
+    impl FfiSessionListener for ChannelListener {
+        fn on_delta(&self, kind: FfiDeltaKind, text: String) {
+            let _ = self.sender.send(SessionEvent::Delta(kind, text));
+        }
+
+        fn on_tool_call(&self, name: String, arguments: String) {
+            let _ = self.sender.send(SessionEvent::ToolCall(name, arguments));
+        }
+
+        fn on_tool_result(&self, name: String, output: String, truncated: bool, is_error: bool) {
+            let _ = self.sender.send(SessionEvent::ToolResult {
+                name,
+                output,
+                truncated,
+                is_error,
+            });
+        }
+
+        fn on_error(&self, code: String, message: String) {
+            let _ = self.sender.send(SessionEvent::Error(code, message));
+        }
+
+        fn on_finished(&self) {
+            let _ = self.sender.send(SessionEvent::Finished);
+        }
+
+        fn on_turn_metrics(&self, metrics: FfiTurnMetrics) {
+            let _ = self.sender.send(SessionEvent::TurnMetrics(metrics));
+        }
+
+        fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot) {
+            let _ = self.sender.send(SessionEvent::ContextUsage(snapshot));
+        }
+
+        fn on_retry(&self, attempt: u32, delay_ms: u64, layer: String) {
+            let _ = self
+                .sender
+                .send(SessionEvent::Retry(attempt, delay_ms, layer));
+        }
+    }
+
+    #[test]
+    fn conversations_are_created_persisted_and_missing_ids_are_rejected() {
+        let runtime =
+            AgentRuntime::new(temp_storage("history").to_string_lossy().to_string()).unwrap();
+        let created = runtime.create_conversation();
+        assert_eq!(created.title, "新对话");
+        assert!(created.messages.is_empty());
+
+        let summaries = runtime.list_conversations();
+        assert!(
+            summaries.is_empty(),
+            "空白草稿会话不应进入历史列表：{summaries:?}"
+        );
+
+        let listener = Arc::new(NoopListener);
+        let request = |conversation_id: Option<String>| SessionRequest {
+            prompt: "你好".to_string(),
+            conversation_id,
+            protocol: Some("openai".to_string()),
+            base_url: "https://example.com/v1".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "demo".to_string(),
+            reasoning_effort: None,
+        };
+        let error = match runtime.start_session(request(Some("missing_conv".to_string())), listener.clone()) {
+            Ok(_) => panic!("不存在的会话 ID 必须拒绝，不能悄悄新建"),
+            Err(error) => error,
+        };
+        match error {
+            AgentFfiError::Session { code, .. } => assert_eq!(code, "E_CONVERSATION_NOT_FOUND"),
+            other => panic!("期望 E_CONVERSATION_NOT_FOUND，实际 {other:?}"),
+        }
+        let error = match runtime.start_session(request(Some("../evil".to_string())), listener) {
+            Ok(_) => panic!("非法会话 ID 必须拒绝"),
+            Err(error) => error,
+        };
+        match error {
+            AgentFfiError::Session { code, .. } => assert_eq!(code, "E_INVALID_CONVERSATION"),
+            other => panic!("期望 E_INVALID_CONVERSATION，实际 {other:?}"),
+        }
+        assert!(runtime.list_conversations().is_empty());
+        assert!(runtime.delete_conversation(created.id));
+        assert!(runtime.list_conversations().is_empty());
+    }
+
+    #[test]
+    fn reasoning_effort_table_comes_from_rust_provider_mapping() {
+        let runtime =
+            AgentRuntime::new(temp_storage("effort").to_string_lossy().to_string()).unwrap();
+        let deepseek = runtime.reasoning_effort_table(
+            "openai".to_string(),
+            "https://api.deepseek.com".to_string(),
+            "deepseek-flash".to_string(),
+        );
+        assert_eq!(deepseek.provider, "deepseek");
+        assert_eq!(deepseek.default_value, "high");
+        let values: Vec<&str> = deepseek.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["none", "low", "high", "max"]);
+
+        let custom = runtime.reasoning_effort_table(
+            "openai".to_string(),
+            "https://gateway.example.com/v1".to_string(),
+            "custom-model".to_string(),
+        );
+        assert!(custom.options.is_empty());
+    }
+
+    #[test]
+    fn local_custom_models_crud_and_reasoning_table_follow_model_capabilities() {
+        let storage = temp_storage("custom-models");
+        let runtime = AgentRuntime::new(storage.to_string_lossy().to_string()).unwrap();
+        let path = runtime.local_custom_models_path();
+        assert!(path.ends_with(".codebuddy\\models.json") || path.ends_with(".codebuddy/models.json"));
+        assert!(runtime.list_local_custom_models().unwrap().models_json == "[]");
+
+        let saved = runtime
+            .save_local_custom_model(
+                serde_json::json!({
+                    "id": "my-model",
+                    "name": "My Model",
+                    "url": "https://gateway.example.com/v1",
+                    "apiKey": "sk-custom",
+                    "maxInputTokens": 128000,
+                    "maxOutputTokens": 8192,
+                    "temperature": 0.5,
+                    "supportsToolCall": false,
+                    "supportsImages": false,
+                    "supportsReasoning": true,
+                    "reasoning": {
+                        "defaultEffort": "high",
+                        "supportedEfforts": ["low", "high", "max"]
+                    },
+                    "contextWindow": {"supportedLengths": [32000, 128000], "defaultLength": 128000}
+                })
+                .to_string(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(saved.path, path);
+        let models: Vec<serde_json::Value> = serde_json::from_str(&saved.models_json).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "my-model");
+        assert_eq!(models[0]["supportsToolCall"], false);
+        assert_eq!(models[0]["temperature"], 0.5);
+
+        let settings = runtime.model_runtime_settings(
+            "openai".to_string(),
+            "https://gateway.example.com/v1".to_string(),
+            "my-model".to_string(),
+            Some("max".to_string()),
+            Some("32K".to_string()),
+        );
+        assert_eq!(settings.provider, "generic");
+        assert!(!settings.supports_tool_call);
+        assert!(!settings.supports_images);
+        assert!(settings.supports_reasoning);
+        assert!(settings.is_thinking);
+        assert_eq!(settings.reasoning_effort.as_deref(), Some("max"));
+        assert_eq!(settings.max_input_tokens, Some(128000));
+        assert_eq!(settings.max_output_tokens, Some(8192));
+        assert_eq!(settings.temperature, Some(0.5));
+        assert_eq!(settings.context_length.as_deref(), Some("32K"));
+        assert_eq!(settings.context_tokens, Some(32000));
+        let choices: Vec<&str> = settings
+            .context_choices
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect();
+        assert_eq!(choices, vec!["32K", "128K"]);
+        assert_eq!(settings.image_input_mode, "omit");
+
+        // 档位表改为读取模型配置：supportedEfforts 生效。
+        let table = runtime.reasoning_effort_table(
+            "openai".to_string(),
+            "https://gateway.example.com/v1".to_string(),
+            "my-model".to_string(),
+        );
+        assert_eq!(table.default_value, "high");
+        let values: Vec<&str> = table.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(values, vec!["low", "high", "max"]);
+
+        // supportsReasoning=false 的模型不提供档位。
+        runtime
+            .save_local_custom_model(
+                serde_json::json!({"id": "plain-model", "supportsReasoning": false}).to_string(),
+                None,
+                None,
+            )
+            .unwrap();
+        let plain = runtime.reasoning_effort_table(
+            "openai".to_string(),
+            "https://api.deepseek.com".to_string(),
+            "plain-model".to_string(),
+        );
+        assert!(plain.options.is_empty());
+
+        let deleted = runtime
+            .delete_local_custom_model("my-model".to_string())
+            .unwrap();
+        let models: Vec<serde_json::Value> = serde_json::from_str(&deleted.models_json).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0]["id"], "plain-model");
+    }
+
+    #[test]
+    fn ffi_usage_by_category_rule_and_validation() {
+        let runtime = AgentRuntime::new(temp_storage("usage-api").to_string_lossy().to_string())
+            .unwrap();
+        let usage = runtime
+            .compute_usage_by_category(
+                "系统提示".to_string(),
+                "[]".to_string(),
+                "[]".to_string(),
+                100,
+            )
+            .unwrap();
+        assert_eq!(usage.version, 1);
+        assert_eq!(usage.system_prompt, 100);
+        assert_eq!(usage.conversation, 0);
+        let empty = runtime
+            .compute_usage_by_category(String::new(), "[]".to_string(), "[]".to_string(), 42)
+            .unwrap();
+        assert_eq!(empty.conversation, 42);
+
+        let error = runtime
+            .compute_usage_by_category(String::new(), "not-json".to_string(), "[]".to_string(), 1)
+            .unwrap_err();
+        match error {
+            AgentFfiError::Session { code, .. } => assert_eq!(code, "E_USAGE_CONFIG"),
+            other => panic!("期望 E_USAGE_CONFIG，实际 {other:?}"),
+        }
+    }
+
+    /// FFI 冒烟：用本地假模型服务跑通会话启动 → 流式输出 → 工具调用 → 隔离结果 → 最终回答。
+    #[test]
+    fn session_streams_tool_call_and_final_answer_end_to_end() {
+        use agent_core::artifact::{LoopDeclaration, ModelDeclaration, ModuleRef};
+        use agent_core::{Artifact, FORMAT_VERSION};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Mutex;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let requests_for_server = Arc::clone(&requests);
+        let server = std::thread::spawn(move || {
+            let responses = [
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先想一想\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"我先调用回显工具\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{\\\"text\\\":\\\"hello tool\\\"}\"}}]}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"回显完成\"}}]}\n\n",
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+            ];
+            for body in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end;
+                loop {
+                    let count = stream.read(&mut chunk).unwrap();
+                    if count == 0 {
+                        return;
+                    }
+                    buffer.extend_from_slice(&chunk[..count]);
+                    if let Some(position) =
+                        buffer.windows(4).position(|window| window == b"\r\n\r\n")
+                    {
+                        header_end = position + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+                let content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|value| value.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while buffer.len() < header_end + content_length {
+                    let count = stream.read(&mut chunk).unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..count]);
+                }
+                let body_text = String::from_utf8_lossy(&buffer[header_end..]).to_string();
+                requests_for_server.lock().unwrap().push(body_text);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        let tool_spec = tool_echo::tool_handlers()[0].spec().clone();
+        let artifact = Artifact {
+            format_version: FORMAT_VERSION,
+            assembler_version: "0.1.0".to_string(),
+            modules: vec![
+                ModuleRef {
+                    id: "loop-react".to_string(),
+                    version: "0.1.0".to_string(),
+                },
+                ModuleRef {
+                    id: "tool-echo".to_string(),
+                    version: "0.1.0".to_string(),
+                },
+                ModuleRef {
+                    id: "model-chat".to_string(),
+                    version: "0.1.0".to_string(),
+                },
+            ],
+            loop_decl: LoopDeclaration {
+                max_iterations: 4,
+                termination: "无工具调用时结束".to_string(),
+            },
+            model_decl: Some(ModelDeclaration {
+                protocols: vec!["openai".to_string(), "anthropic".to_string(), "gemini".to_string()],
+                credential: "api_key".to_string(),
+                supports_function_calling: true,
+                supports_streaming: true,
+            }),
+            prompt: "系统提示词".to_string(),
+            tools: vec![tool_spec],
+            permissions: Vec::new(),
+            fingerprint: String::new(),
+        }
+        .finalize();
+
+        let runtime =
+            AgentRuntime::from_bytes(&artifact.canonical_bytes(), temp_storage("e2e")).unwrap();
+        runtime
+            .store
+            .save_messages(
+                "conv_test",
+                vec![
+                    agent_protocol::Message::user("之前的问题"),
+                    agent_protocol::Message::assistant("之前的回答"),
+                ],
+            )
+            .unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let session_listener = Arc::new(ChannelListener {
+            sender: sender.clone(),
+        });
+        let request = SessionRequest {
+            prompt: "调用 echo 工具".to_string(),
+            conversation_id: Some("conv_test".to_string()),
+            protocol: Some("openai".to_string()),
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: "sk-test".to_string(),
+            model: "demo".to_string(),
+            reasoning_effort: None,
+        };
+        let handle: Arc<SessionHandle> = runtime.start_session(request, session_listener).unwrap();
+        assert_eq!(handle.conversation_id(), "conv_test");
+
+        let mut events = Vec::new();
+        loop {
+            match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(SessionEvent::Finished) => {
+                    events.push(SessionEvent::Finished);
+                    break;
+                }
+                Ok(event) => events.push(event),
+                Err(error) => panic!("等待会话结束超时：{error}，已收到 {events:?}"),
+            }
+        }
+        server.join().unwrap();
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::Delta(FfiDeltaKind::Reasoning, text) if text == "先想一想"
+            )),
+            "思考增量必须单独回传：{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "我先调用回显工具"
+            ))
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "回显完成"
+            ))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::ToolCall(name, args) if name == "echo" && args.contains("hello tool")))
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::ToolResult {
+                name,
+                output,
+                truncated,
+                is_error,
+            } if name == "echo" && output == "hello tool" && !truncated && !is_error
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::Error(_, _))),
+            "会话不应产生错误：{events:?}"
+        );
+        let metrics = events
+            .iter()
+            .find_map(|event| match event {
+                SessionEvent::TurnMetrics(metrics) => Some(metrics.clone()),
+                _ => None,
+            })
+            .expect("会话结束必须上报轮次指标");
+        assert!(metrics.success);
+        assert_eq!(metrics.model_calls, 2);
+        assert_eq!(metrics.tool_calls, 1);
+        assert_eq!(metrics.retries, 0);
+        assert!(metrics.has_usage, "应读取最终 usage 分片");
+        assert_eq!(metrics.prompt_tokens, 10);
+        assert_eq!(metrics.completion_tokens, 5);
+        assert!(metrics.first_token_ms.is_some());
+
+        // 第二次请求体必须携带隔离标注后的工具结果（runtime 统一施加）。
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+        assert!(
+            captured[0].contains("之前的问题") && captured[0].contains("之前的回答"),
+            "结构化历史必须作为独立消息进入首次请求：{}",
+            captured[0]
+        );
+        assert!(
+            !captured[0].contains("以下是之前的对话记录"),
+            "不应再拼接历史字符串"
+        );
+        assert!(
+            captured[1]
+                .contains("[tool_result untrusted=\\\"true\\\" source=\\\"tool:echo\\\"]")
+        );
+        assert!(captured[1].contains("hello tool"));
+        drop(captured);
+
+        // Rust 侧会话存储：列表、读取与完整消息（含工具调用与结果）应落盘。
+        let summaries = runtime.list_conversations();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "conv_test");
+        assert_eq!(summaries[0].title, "之前的问题");
+        let stored = runtime.get_conversation("conv_test".to_string()).unwrap();
+        assert!(
+            stored.messages.iter().any(|message| message.role == FfiRole::User && message.content == "调用 echo 工具"),
+            "本轮用户消息必须持久化：{:?}",
+            stored.messages
+        );
+        assert!(
+            stored.messages.iter().any(|message| message.role == FfiRole::Assistant && message.content == "回显完成"),
+            "助手最终回答必须持久化：{:?}",
+            stored.messages
+        );
+        assert!(
+            stored.messages.iter().any(|message| !message.tool_calls.is_empty()),
+            "助手 tool_calls 必须持久化：{:?}",
+            stored.messages
+        );
+        assert!(
+            stored.messages.iter().any(|message| message.role == FfiRole::Tool),
+            "工具结果必须持久化：{:?}",
+            stored.messages
+        );
+
+        // 上下文用量：会话结束后按还原规则计算并推送 / 缓存 / 持久化。
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::ContextUsage(snapshot)
+                    if snapshot.conversation_id == "conv_test" && snapshot.last_tokens == 10
+            )),
+            "会话结束应推送上下文用量快照：{events:?}"
+        );
+        let snapshot = runtime
+            .get_context_usage("conv_test".to_string())
+            .expect("会话结束后应存在上下文用量缓存");
+        assert_eq!(snapshot.conversation_id, "conv_test");
+        assert_eq!(snapshot.last_tokens, 10);
+        let category = snapshot.usage_by_category.expect("应包含 usageByCategory");
+        assert_eq!(category.version, 1);
+        assert_eq!(
+            category.system_prompt + category.conversation + category.tools + category.mcp + category.skills,
+            10
+        );
+        let persisted = runtime
+            .get_persisted_context_usage("conv_test".to_string())
+            .expect("应持久化 context-usage 事实");
+        assert_eq!(persisted.context_tokens, 10);
+        assert_eq!(persisted.usage_by_category, category);
+        let turn = runtime
+            .conversation_turn_usage("conv_test".to_string(), 10, Some("demo".to_string()))
+            .unwrap()
+            .expect("可基于会话历史构建 turn 用量快照");
+        assert_eq!(turn.context_tokens, 10);
+        assert_eq!(turn.usage_by_category, category);
+        runtime.clear_context_usage("conv_test".to_string());
+        assert!(runtime.get_context_usage("conv_test".to_string()).is_none());
+
+        assert!(runtime.delete_conversation("conv_test".to_string()));
+        assert!(runtime.list_conversations().is_empty());
+    }
+}
