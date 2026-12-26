@@ -6,5 +6,5 @@ mod request;
 mod types;
 
 pub use decoder::decode;
-pub use event::ResponseStreamEvent;
-pub use request::build_body;
+pub use event::{ResponseFunctionCall, ResponseStreamEvent, ResponseUsage};
+pub use request::{ToolDefinition, build_body, build_body_with_tools, endpoint};

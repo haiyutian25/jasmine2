@@ -108,6 +108,9 @@ impl ChatSink for SessionSink<'_> {
 pub struct RuntimeConfig {
     /// `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。
     pub protocol: Option<String>,
+    /// OpenAI 端点选择：`chat`（缺省）/ `chat-completions` 走 `/chat/completions`，
+    /// `responses` 走 `/responses`；其它协议忽略该字段。
+    pub api: Option<String>,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -1133,6 +1136,7 @@ mod tests {
     fn config(api_key: &str) -> RuntimeConfig {
         RuntimeConfig {
             protocol: Some("openai".to_string()),
+            api: None,
             base_url: "https://example.com/v1".to_string(),
             api_key: api_key.to_string(),
             model: "demo".to_string(),

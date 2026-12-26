@@ -73,9 +73,18 @@ class HomeReducerTest {
     fun configSavedAndSettingsFollowUserIntent() {
         val saved = HomeReducer.reduce(
             HomeUiState(),
-            HomeMutation.ConfigSaved(ChatProviderConfig("anthropic", "https://x", "m", "k")),
+            HomeMutation.ConfigSaved(
+                ChatProviderConfig(
+                    protocol = "openai",
+                    api = "responses",
+                    baseUrl = "https://x",
+                    model = "m",
+                    apiKey = "k",
+                ),
+            ),
         )
-        assertEquals("anthropic", saved.config.protocol)
+        assertEquals("openai", saved.config.protocol)
+        assertEquals("responses", saved.config.api)
         assertTrue(HomeReducer.reduce(HomeUiState(), HomeMutation.SettingsOpened).isSettingsOpen)
         assertFalse(HomeReducer.reduce(HomeUiState(isSettingsOpen = true), HomeMutation.SettingsDismissed).isSettingsOpen)
     }

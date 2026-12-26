@@ -387,6 +387,77 @@ fn inject_reasoning_effort(
     }
 }
 
+/// Responses API 的思考强度字段是顶层 `reasoning: { effort }`（与 Chat 的
+/// `reasoning_effort` / `thinking` 不同）。解析规则与 [`apply_reasoning_for_model`] 一致：
+/// - 配置了模型：`supportsReasoning` 才注入；显式 `none` 且允许关闭思考时写 `none`；
+///   强制思考或指定档位按 `supportedEfforts` clamp，未指定时用默认档位/兜底；
+/// - 未配置模型：仅 OpenAI 目录模型按供应商档位表写入（保留 `medium` 等原值）。
+pub fn apply_reasoning_for_responses(
+    provider: ReasoningProvider,
+    model: Option<&CustomModel>,
+    body: &mut Value,
+    effort: Option<&str>,
+) {
+    let Some(model) = model else {
+        if provider != ReasoningProvider::OpenAi {
+            return;
+        }
+        let table = provider.table_for(ProviderProtocol::OpenAi);
+        let Some(raw) = effort.map(str::trim).filter(|value| !value.is_empty()) else {
+            return;
+        };
+        let raw = raw.to_ascii_lowercase();
+        let value = if table.contains(&raw) {
+            raw
+        } else {
+            match raw.as_str() {
+                "xhigh" | "max" | "ultra" => "high".to_string(),
+                _ => return,
+            }
+        };
+        if table.contains(&value) {
+            body["reasoning"] = json!({ "effort": value });
+        }
+        return;
+    };
+    if model.supports_reasoning != Some(true) {
+        return;
+    }
+    let requested = effort.map(str::trim).filter(|value| !value.is_empty());
+    let is_none = requested
+        .map(|value| value.eq_ignore_ascii_case("none"))
+        .unwrap_or(false);
+    let effort_value = if is_none && can_disable_thinking(model) {
+        Some("none".to_string())
+    } else {
+        let overrides = if is_none {
+            ThinkingOverrides::default()
+        } else if let Some(requested) = requested {
+            ThinkingOverrides {
+                is_thinking: Some(true),
+                reasoning_effort: Some(requested.to_string()),
+            }
+        } else {
+            ThinkingOverrides::default()
+        };
+        let settings = resolve_reasoning_settings(model, &overrides);
+        if !settings.is_thinking {
+            None
+        } else {
+            Some(settings.reasoning_effort.unwrap_or_else(|| {
+                if resolve_supported_efforts(model).is_some() {
+                    fallback_reasoning_effort(model)
+                } else {
+                    "high".to_string()
+                }
+            }))
+        }
+    };
+    if let Some(value) = effort_value.filter(|value| !value.is_empty()) {
+        body["reasoning"] = json!({ "effort": value });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -497,6 +568,72 @@ mod tests {
             Some("high"),
         );
         assert!(custom_body.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn apply_reasoning_for_responses_writes_reasoning_effort_object() {
+        // OpenAI 目录模型：使用顶层 reasoning.effort 保留 medium 等原值。
+        let mut body = json!({"model": "gpt-5", "input": []});
+        apply_reasoning_for_responses(ReasoningProvider::OpenAi, None, &mut body, Some("medium"));
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        assert!(body.get("reasoning_effort").is_none());
+
+        let mut body = json!({"model": "gpt-5", "input": []});
+        apply_reasoning_for_responses(ReasoningProvider::OpenAi, None, &mut body, Some("max"));
+        assert_eq!(body["reasoning"]["effort"], "high");
+
+        // 自定义模型：按 supportedEfforts clamp；显式 none 写入关闭思考档位。
+        let model = custom_model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "reasoning": {"supportedEfforts": ["low", "high"]}
+        }));
+        let mut body = json!({});
+        apply_reasoning_for_responses(
+            ReasoningProvider::OpenAi,
+            Some(&model),
+            &mut body,
+            Some("medium"),
+        );
+        assert_eq!(body["reasoning"]["effort"], "low");
+        let mut body = json!({});
+        apply_reasoning_for_responses(
+            ReasoningProvider::OpenAi,
+            Some(&model),
+            &mut body,
+            Some("none"),
+        );
+        assert_eq!(body["reasoning"]["effort"], "none");
+
+        // 强制思考：none 也按默认/兜底档位开启。
+        let forced = custom_model(json!({
+            "id": "m",
+            "supportsReasoning": true,
+            "onlyReasoning": true,
+            "reasoning": {"supportedEfforts": ["low", "high"]}
+        }));
+        let mut body = json!({});
+        apply_reasoning_for_responses(
+            ReasoningProvider::OpenAi,
+            Some(&forced),
+            &mut body,
+            Some("none"),
+        );
+        assert_eq!(body["reasoning"]["effort"], "high");
+
+        // 不支持推理 / 非 OpenAI 未配置模型：不注入。
+        let disabled = custom_model(json!({"id": "m", "supportsReasoning": false}));
+        let mut body = json!({});
+        apply_reasoning_for_responses(
+            ReasoningProvider::OpenAi,
+            Some(&disabled),
+            &mut body,
+            Some("high"),
+        );
+        assert!(body.get("reasoning").is_none());
+        let mut body = json!({});
+        apply_reasoning_for_responses(ReasoningProvider::Generic, None, &mut body, Some("high"));
+        assert!(body.get("reasoning").is_none());
     }
 
     fn custom_model(value: Value) -> CustomModel {

@@ -67,6 +67,7 @@ data class ChatModelProfile(
     /** 转成当前聊天会话使用的供应商配置。 */
     fun toProviderConfig(effort: String = defaultEffort): ChatProviderConfig = ChatProviderConfig(
         protocol = protocol.ifBlank { "openai" },
+        api = api.ifBlank { "chat" },
         baseUrl = baseUrl,
         model = model.ifBlank { id },
         apiKey = apiKey,

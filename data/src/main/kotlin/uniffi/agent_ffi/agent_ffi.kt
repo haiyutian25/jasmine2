@@ -1088,7 +1088,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_create_conversation() and 0xFFFF) != 23368) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_delete_conversation() and 0xFFFF) != 375) {
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_delete_conversation() and 0xFFFF) != 29323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_delete_local_custom_model() and 0xFFFF) != 13214) {
@@ -1649,7 +1649,7 @@ public interface AgentRuntimeInterface {
     fun `createConversation`(): FfiConversation
     
     /**
-     * 删除一个历史会话。
+     * 删除一个历史会话（同时清除该会话的上下文用量缓存）。
      */
     fun `deleteConversation`(`id`: kotlin.String): kotlin.Boolean
     
@@ -1929,7 +1929,7 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
 
     
     /**
-     * 删除一个历史会话。
+     * 删除一个历史会话（同时清除该会话的上下文用量缓存）。
      */override fun `deleteConversation`(`id`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithHandle {
@@ -4033,6 +4033,11 @@ data class SessionRequest (
      */
     var `protocol`: kotlin.String?
     , 
+    /**
+     * OpenAI 端点：`chat`（缺省，`/chat/completions`）或 `responses`（`/responses`）。
+     */
+    var `api`: kotlin.String?
+    , 
     var `baseUrl`: kotlin.String
     , 
     var `apiKey`: kotlin.String
@@ -4062,6 +4067,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -4073,6 +4079,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterString.allocationSize(value.`prompt`) +
             FfiConverterOptionalString.allocationSize(value.`conversationId`) +
             FfiConverterOptionalString.allocationSize(value.`protocol`) +
+            FfiConverterOptionalString.allocationSize(value.`api`) +
             FfiConverterString.allocationSize(value.`baseUrl`) +
             FfiConverterString.allocationSize(value.`apiKey`) +
             FfiConverterString.allocationSize(value.`model`) +
@@ -4083,6 +4090,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterString.write(value.`prompt`, buf)
             FfiConverterOptionalString.write(value.`conversationId`, buf)
             FfiConverterOptionalString.write(value.`protocol`, buf)
+            FfiConverterOptionalString.write(value.`api`, buf)
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`apiKey`, buf)
             FfiConverterString.write(value.`model`, buf)

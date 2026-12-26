@@ -16,7 +16,8 @@ use agent_models::{
     resolve_model_temperature,
 };
 use agent_protocol::{Message, ProviderError, ProviderProtocol, RetryPolicy, TokenUsage, ToolCall};
-use agent_protocols::openai::chat::{self, ChatUsage};
+use agent_protocols::openai::chat::ChatUsage;
+use agent_protocols::openai::{OpenAiApi, chat, responses};
 use agent_protocols::reasoning::{self, ReasoningProvider};
 use agent_protocols::{ProtocolError, claude, gemini};
 use agent_transport::{
@@ -106,9 +107,11 @@ enum ProviderExecutor {
 }
 
 /// 基于 agent-transport + agent-protocols 的默认实现，按协议分发到
-/// OpenAI Chat Completions / Anthropic Messages / Gemini。
+/// OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini。
 pub struct HttpProvider {
     protocol: ProviderProtocol,
+    /// OpenAI 协议使用的端点：Chat Completions（默认）或 Responses。
+    openai_api: OpenAiApi,
     base_url: String,
     api_key: String,
     model: String,
@@ -209,6 +212,7 @@ impl HttpProvider {
         }
         Ok(Self {
             protocol,
+            openai_api: OpenAiApi::ChatCompletions,
             reasoning_provider: ReasoningProvider::detect(protocol, base_url, model),
             model_config: None,
             base_url: base_url.to_string(),
@@ -224,6 +228,23 @@ impl HttpProvider {
     pub fn with_model_config(mut self, model_config: Option<CustomModel>) -> Self {
         self.model_config = model_config;
         self
+    }
+
+    /// 选择 OpenAI 端点：`chat` / `chat-completions`（缺省）或 `responses`。
+    /// 仅 `protocol == openai` 时生效；未知取值返回配置错误。
+    pub fn with_openai_api(mut self, api: Option<&str>) -> Result<Self, ProviderError> {
+        let Some(api) = api.map(str::trim).filter(|value| !value.is_empty()) else {
+            return Ok(self);
+        };
+        let parsed = OpenAiApi::parse(&api.to_ascii_lowercase()).ok_or_else(|| {
+            ProviderError::Config(format!(
+                "unknown openai api: {api}（可选 chat-completions / responses）"
+            ))
+        })?;
+        if self.protocol == ProviderProtocol::OpenAi {
+            self.openai_api = parsed;
+        }
+        Ok(self)
     }
 
     /// 工具调用能力：自定义模型 `supportsToolCall === false` 时不向模型发送工具定义。
@@ -395,7 +416,10 @@ impl HttpProvider {
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
         match self.protocol {
-            ProviderProtocol::OpenAi => self.openai_chat(request, cancel, sink).await,
+            ProviderProtocol::OpenAi => match self.openai_api {
+                OpenAiApi::ChatCompletions => self.openai_chat(request, cancel, sink).await,
+                OpenAiApi::Responses => self.openai_responses(request, cancel, sink).await,
+            },
             ProviderProtocol::Anthropic => self.claude(request, cancel, sink).await,
             ProviderProtocol::Gemini => self.gemini(request, cancel, sink).await,
         }
@@ -482,6 +506,72 @@ impl HttpProvider {
             let idle_timeout = self.client.stream_idle_timeout();
             let outcome =
                 consume_openai_chat(response.events, idle_timeout, cancel, sink, &mut emitted)
+                    .await;
+            match outcome {
+                Ok(mut chat_response) => {
+                    chat_response.retries = total_retries + stream_retries;
+                    return Ok(chat_response);
+                }
+                Err(error) => {
+                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, emitted)
+                        .await?;
+                }
+            }
+        }
+    }
+
+    /// OpenAI Responses API（`POST /responses`）：与 Chat 共享受控重试、取消与能力裁剪，
+    /// 请求体、推理字段与流式事件解析走 [`agent_protocols::openai::responses`]。
+    async fn openai_responses(
+        &self,
+        request: &ChatRequest,
+        cancel: &CancelToken,
+        sink: &mut dyn ChatSink,
+    ) -> Result<ChatResponse, ProviderError> {
+        let url = responses::endpoint(&self.base_url);
+        let tools = if self.model_supports_tool_calls() {
+            responses_tool_definitions(&request.tools)
+        } else {
+            Vec::new()
+        };
+        let mut body = responses::build_body_with_tools(
+            &self.model,
+            &request.messages,
+            self.temperature(),
+            self.max_output_tokens(),
+            true,
+            &tools,
+        );
+        reasoning::apply_reasoning_for_responses(
+            self.reasoning_provider,
+            self.model_config.as_ref(),
+            &mut body,
+            request.reasoning_effort.as_deref(),
+        );
+        let auth = format!("Bearer {}", self.api_key);
+        let headers = [
+            ("Authorization", auth.as_str()),
+            ("content-type", "application/json"),
+        ];
+
+        let mut stream_retries = 0u32;
+        let mut total_retries = 0u32;
+        loop {
+            let response = match self
+                .post_with_retry(&url, &headers, &body, cancel, sink, &mut total_retries)
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, false)
+                        .await?;
+                    continue;
+                }
+            };
+            let mut emitted = false;
+            let idle_timeout = self.client.stream_idle_timeout();
+            let outcome =
+                consume_openai_responses(response.events, idle_timeout, cancel, sink, &mut emitted)
                     .await;
             match outcome {
                 Ok(mut chat_response) => {
@@ -672,6 +762,17 @@ fn tool_definitions(tools: &[ToolSpec]) -> Vec<chat::ToolDefinition> {
         .collect()
 }
 
+fn responses_tool_definitions(tools: &[ToolSpec]) -> Vec<responses::ToolDefinition> {
+    tools
+        .iter()
+        .map(|tool| responses::ToolDefinition {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            parameters: tool_parameters_schema(tool),
+        })
+        .collect()
+}
+
 fn tool_parameters_schema(tool: &ToolSpec) -> Value {
     serde_json::from_str::<Value>(&tool.parameters.canonical_string()).unwrap_or(Value::Null)
 }
@@ -719,6 +820,16 @@ fn usage_from_claude(usage: claude::ClaudeUsage) -> TokenUsage {
 }
 
 fn usage_from_gemini(usage: gemini::GeminiUsage) -> TokenUsage {
+    TokenUsage {
+        prompt_tokens: u64::from(usage.prompt_tokens),
+        completion_tokens: u64::from(usage.completion_tokens),
+        cached_prompt_tokens: u64::from(usage.cached_prompt_tokens),
+        cache_write_prompt_tokens: 0,
+        reasoning_tokens: u64::from(usage.reasoning_tokens),
+    }
+}
+
+fn usage_from_responses(usage: responses::ResponseUsage) -> TokenUsage {
     TokenUsage {
         prompt_tokens: u64::from(usage.prompt_tokens),
         completion_tokens: u64::from(usage.completion_tokens),
@@ -880,6 +991,213 @@ async fn consume_openai_chat(
         usage,
         retries: 0,
     })
+}
+
+/// Responses 流的终态：`response.completed` 或 `response.incomplete`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesTerminal {
+    Completed,
+    Incomplete,
+}
+
+async fn consume_openai_responses(
+    mut events: EventStream,
+    idle_timeout: Duration,
+    cancel: &CancelToken,
+    sink: &mut dyn ChatSink,
+    emitted: &mut bool,
+) -> Result<ChatResponse, ProviderError> {
+    let mut text = String::new();
+    let mut slots: BTreeMap<String, ToolSlot> = BTreeMap::new();
+    let mut usage: Option<TokenUsage> = None;
+    let mut terminal: Option<ResponsesTerminal> = None;
+    let mut terminal_incomplete: Option<String> = None;
+    let mut terminal_calls: Vec<ToolCall> = Vec::new();
+    let mut terminal_text: Option<String> = None;
+    let mut terminal_refusal: Option<String> = None;
+
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            result = tokio::time::timeout(idle_timeout, events.next()) => result,
+        };
+        let event = match next {
+            Ok(Some(event)) => event.map_err(classify_transport_error)?,
+            Ok(None) => break,
+            Err(_) => {
+                if terminal.is_some() {
+                    break;
+                }
+                return Err(ProtocolError::Transport(TransportError::Timeout(format!(
+                    "模型流超过 {}ms 没有新数据",
+                    idle_timeout.as_millis()
+                )))
+                .into_provider_error());
+            }
+        };
+        if event.data.trim() == "[DONE]" {
+            break;
+        }
+        let Some(piece) = responses::decode(&event).map_err(protocol_error)? else {
+            continue;
+        };
+        if let Some(message) = piece.failure() {
+            return Err(classify_stream_failure(
+                message,
+                None,
+                piece.failure_code().as_deref(),
+                None,
+                None,
+            ));
+        }
+        if let Some(reasoning) = piece.reasoning() {
+            *emitted = true;
+            sink.on_reasoning(reasoning);
+        }
+        if let Some(delta) = piece.text() {
+            *emitted = true;
+            text.push_str(delta);
+            sink.on_text(delta);
+        }
+        if let Some(call) = piece.function_call_item() {
+            let key = call
+                .item_id
+                .clone()
+                .filter(|value| !value.is_empty())
+                .or_else(|| call.call_id.clone().filter(|value| !value.is_empty()))
+                .unwrap_or_else(|| call.name.clone());
+            let slot = slots.entry(key).or_default();
+            if let Some(id) = call.call_id.filter(|value| !value.is_empty()) {
+                slot.id = id;
+            }
+            if !call.name.is_empty() {
+                slot.name = call.name;
+            }
+            if !call.arguments.is_empty() {
+                slot.arguments = call.arguments;
+            }
+        }
+        if let Some((item_id, delta)) = piece.function_call_arguments_delta() {
+            let slot = slots.entry(item_id.to_string()).or_default();
+            slot.arguments.push_str(delta);
+        }
+        if let Some((item_id, arguments)) = piece.function_call_arguments_done() {
+            let slot = slots.entry(item_id.to_string()).or_default();
+            slot.arguments = arguments.to_string();
+        }
+        if let Some(value) = piece.usage() {
+            merge_usage_max(&mut usage, usage_from_responses(value));
+        }
+        if piece.is_completed() || piece.is_incomplete() {
+            let calls = piece.terminal_function_calls();
+            if !calls.is_empty() {
+                terminal_calls = calls
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, call)| !call.name.is_empty())
+                    .map(|(index, call)| ToolCall {
+                        id: call
+                            .call_id
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| call.item_id.filter(|value| !value.is_empty()))
+                            .unwrap_or_else(|| format!("call_{index}")),
+                        name: call.name,
+                        arguments: call.arguments,
+                    })
+                    .collect();
+            }
+            if let Some(full_text) = piece.terminal_text() {
+                if !full_text.is_empty() {
+                    terminal_text = Some(full_text);
+                }
+            }
+            if let Some(refusal) = piece.terminal_refusal() {
+                terminal_refusal = Some(refusal);
+            }
+            if piece.is_completed() {
+                terminal = Some(ResponsesTerminal::Completed);
+            } else {
+                terminal_incomplete = Some(
+                    piece
+                        .incomplete_reason()
+                        .unwrap_or("incomplete")
+                        .to_string(),
+                );
+                terminal = Some(ResponsesTerminal::Incomplete);
+            }
+            break;
+        }
+    }
+
+    let Some(terminal) = terminal else {
+        // 与 Chat 流一致：没有正常终止标记的 EOF 视为流错误，触发重连。
+        return Err(ProviderError::Stream(
+            "stream closed before completion".to_owned(),
+        ));
+    };
+    // 没有增量文本但终态 response 带完整 output 文本时兜底（部分兼容网关只在 completed 给全文）。
+    if text.is_empty() {
+        if let Some(full_text) = terminal_text {
+            if !full_text.is_empty() {
+                *emitted = true;
+                sink.on_text(&full_text);
+                text = full_text;
+            }
+        }
+    }
+    let tool_calls = if !terminal_calls.is_empty() {
+        terminal_calls
+    } else {
+        slots
+            .into_values()
+            .filter(|slot| !slot.name.is_empty())
+            .enumerate()
+            .map(|(index, slot)| ToolCall {
+                id: if slot.id.is_empty() {
+                    format!("call_{index}")
+                } else {
+                    slot.id
+                },
+                name: slot.name,
+                arguments: slot.arguments,
+            })
+            .collect()
+    };
+    match terminal {
+        ResponsesTerminal::Completed => {
+            if text.is_empty() && tool_calls.is_empty() {
+                if terminal_refusal.is_some() {
+                    return Err(ProviderError::ContentFilter);
+                }
+                return Err(ProviderError::Decode(
+                    "stream ended without any text".to_owned(),
+                ));
+            }
+            Ok(ChatResponse {
+                content: text,
+                tool_calls,
+                finish_reason: Some("stop".to_string()),
+                usage,
+                retries: 0,
+            })
+        }
+        ResponsesTerminal::Incomplete => {
+            let raw_reason = terminal_incomplete.unwrap_or_else(|| "incomplete".to_string());
+            if let Some(classified) = incomplete_reason(&raw_reason) {
+                if is_content_filter_reason(&classified) {
+                    return Err(ProviderError::ContentFilter);
+                }
+                return Err(ProviderError::ResponseIncomplete {
+                    reason: classified,
+                    usage,
+                });
+            }
+            Err(ProviderError::ResponseIncomplete {
+                reason: raw_reason,
+                usage,
+            })
+        }
+    }
 }
 
 /// 结束原因是否代表“不完整但明确”的状态（token 上限或内容安全拦截）。
@@ -1819,6 +2137,7 @@ mod tests {
     struct MockTransport {
         outcomes: Mutex<std::collections::VecDeque<MockOutcome>>,
         requests: Mutex<Vec<String>>,
+        urls: Mutex<Vec<String>>,
         idle_timeout: Duration,
     }
 
@@ -1832,6 +2151,7 @@ mod tests {
             Arc::new(Self {
                 outcomes: Mutex::new(outcomes.into()),
                 requests: Mutex::new(Vec::new()),
+                urls: Mutex::new(Vec::new()),
                 idle_timeout: Duration::from_secs(30),
             })
         }
@@ -1839,12 +2159,16 @@ mod tests {
         fn requests(&self) -> Vec<String> {
             self.requests.lock().unwrap().clone()
         }
+
+        fn urls(&self) -> Vec<String> {
+            self.urls.lock().unwrap().clone()
+        }
     }
 
     impl StreamTransport for MockTransport {
         fn post_stream<'a>(
             &'a self,
-            _url: &'a str,
+            url: &'a str,
             _headers: &'a [(&'a str, &'a str)],
             body: &'a Value,
         ) -> std::pin::Pin<
@@ -1855,6 +2179,7 @@ mod tests {
                     + 'a,
             >,
         > {
+            self.urls.lock().unwrap().push(url.to_string());
             self.requests.lock().unwrap().push(body.to_string());
             let outcome = self
                 .outcomes
@@ -2179,5 +2504,250 @@ mod tests {
         assert!(body.get("thinking").is_none());
         assert!(body.get("reasoning_effort").is_none());
         assert!(body["messages"][1].get("reasoning_content").is_none());
+    }
+
+    fn responses_sse(events: &[&str]) -> String {
+        events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect()
+    }
+
+    fn responses_provider(
+        transport: Arc<MockTransport>,
+        model_config: Option<CustomModel>,
+    ) -> HttpProvider {
+        HttpProvider::for_test_transport(
+            Some("openai"),
+            "https://api.openai.com/v1",
+            "sk-test",
+            "gpt-5",
+            transport,
+            RetryConfig {
+                request_max_retries: 0,
+                stream_max_retries: 0,
+                base_delay_ms: 1,
+            },
+        )
+        .unwrap()
+        .with_model_config(model_config)
+        .with_openai_api(Some("responses"))
+        .unwrap()
+    }
+
+    #[test]
+    fn openai_responses_streams_text_reasoning_tools_usage_and_replays_history() {
+        let transport = MockTransport::new(vec![
+            MockOutcome::Sse(responses_sse(&[
+                r#"{"type":"response.reasoning_summary_text.delta","delta":"思考"}"#,
+                r#"{"type":"response.output_text.delta","delta":"你好"}"#,
+                r#"{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"echo","arguments":""}}"#,
+                r#"{"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"text\":\"hi\"}"}"#,
+                r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"echo","arguments":"{\"text\":\"hi\"}"}],"usage":{"input_tokens":31,"output_tokens":9,"input_tokens_details":{"cached_tokens":5},"output_tokens_details":{"reasoning_tokens":2}}}}"#,
+            ])),
+            MockOutcome::Sse(responses_sse(&[
+                r#"{"type":"response.output_text.delta","delta":"完成"}"#,
+                r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"完成"}]}],"usage":{"input_tokens":40,"output_tokens":3}}}"#,
+            ])),
+        ]);
+        let provider = responses_provider(transport.clone(), None);
+        let mut chat_request = request();
+        chat_request.tools = vec![ToolSpec {
+            name: "echo".to_string(),
+            description: "echo text".to_string(),
+            parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
+        }];
+        chat_request.reasoning_effort = Some("medium".to_string());
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        let response = provider
+            .complete(&chat_request, &cancel, &mut sink)
+            .expect("responses mock 应成功");
+        assert_eq!(response.content, "你好");
+        assert_eq!(sink.text, "你好");
+        assert_eq!(sink.reasoning, "思考");
+        assert_eq!(response.tool_calls.len(), 1);
+        assert_eq!(response.tool_calls[0].id, "call_1");
+        assert_eq!(response.tool_calls[0].name, "echo");
+        assert_eq!(response.tool_calls[0].arguments, "{\"text\":\"hi\"}");
+        assert_eq!(response.finish_reason.as_deref(), Some("stop"));
+        assert_eq!(
+            response.usage,
+            Some(TokenUsage {
+                prompt_tokens: 31,
+                completion_tokens: 9,
+                cached_prompt_tokens: 5,
+                cache_write_prompt_tokens: 0,
+                reasoning_tokens: 2,
+            })
+        );
+        assert!(
+            transport.urls()[0].ends_with("/responses"),
+            "请求地址应为 /responses：{}",
+            transport.urls()[0]
+        );
+        let body: Value = serde_json::from_str(&transport.requests()[0]).unwrap();
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"], "hi");
+        assert!(body.get("messages").is_none());
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["name"], "echo");
+        assert_eq!(body["tool_choice"], "auto");
+        assert_eq!(body["reasoning"]["effort"], "medium");
+        assert!(body.get("reasoning_effort").is_none());
+        assert_eq!(body["stream"], true);
+
+        // 第二轮：助手 tool_calls 与工具结果回灌为 function_call / function_call_output 条目。
+        let mut followup = request();
+        followup.messages = vec![
+            Message::system("系统提示"),
+            Message::user("hi"),
+            Message::assistant_with_tool_calls(
+                "",
+                vec![ToolCall {
+                    id: "call_1".to_string(),
+                    name: "echo".to_string(),
+                    arguments: "{\"text\":\"hi\"}".to_string(),
+                }],
+            ),
+            Message::tool_result("call_1", "hi"),
+        ];
+        let mut sink2 = RecordingSink::default();
+        let second = provider
+            .complete(&followup, &cancel, &mut sink2)
+            .expect("第二轮 responses mock 应成功");
+        assert_eq!(second.content, "完成");
+        assert_eq!(second.usage.map(|usage| usage.prompt_tokens), Some(40));
+        let body2: Value = serde_json::from_str(&transport.requests()[1]).unwrap();
+        assert_eq!(body2["instructions"], "系统提示");
+        assert_eq!(body2["input"][0]["role"], "user");
+        assert_eq!(body2["input"][1]["type"], "function_call");
+        assert_eq!(body2["input"][1]["call_id"], "call_1");
+        assert_eq!(body2["input"][2]["type"], "function_call_output");
+        assert_eq!(body2["input"][2]["call_id"], "call_1");
+        assert_eq!(body2["input"][2]["output"], "hi");
+    }
+
+    #[test]
+    fn openai_responses_incomplete_returns_response_incomplete_with_usage() {
+        let transport = MockTransport::new(vec![MockOutcome::Sse(responses_sse(&[
+            r#"{"type":"response.output_text.delta","delta":"半截"}"#,
+            r#"{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":2}}}}"#,
+        ]))]);
+        let provider = responses_provider(transport, None);
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        let error = provider
+            .complete(&request(), &cancel, &mut sink)
+            .expect_err("截断应返回 ResponseIncomplete");
+        match error {
+            ProviderError::ResponseIncomplete { reason, usage } => {
+                assert_eq!(reason, "max_output_tokens");
+                assert_eq!(
+                    usage,
+                    Some(TokenUsage {
+                        prompt_tokens: 10,
+                        completion_tokens: 5,
+                        cached_prompt_tokens: 2,
+                        cache_write_prompt_tokens: 0,
+                        reasoning_tokens: 0,
+                    })
+                );
+            }
+            other => panic!("期望 ResponseIncomplete，实际 {other:?}"),
+        }
+        assert_eq!(sink.text, "半截");
+    }
+
+    #[test]
+    fn openai_responses_failed_event_maps_error_codes() {
+        let transport = MockTransport::new(vec![MockOutcome::Sse(responses_sse(&[
+            r#"{"type":"response.failed","response":{"status":"failed","error":{"code":"context_length_exceeded","message":"too long"}}}"#,
+        ]))]);
+        let provider = responses_provider(transport, None);
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        let error = provider
+            .complete(&request(), &cancel, &mut sink)
+            .expect_err("response.failed 应映射为结构化错误");
+        assert!(matches!(error, ProviderError::ContextWindowExceeded(_)));
+    }
+
+    #[test]
+    fn openai_responses_stream_without_terminal_is_a_stream_error() {
+        let transport = MockTransport::new(vec![MockOutcome::Sse(responses_sse(&[
+            r#"{"type":"response.output_text.delta","delta":"半截"}"#,
+        ]))]);
+        let provider = responses_provider(transport, None);
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        let error = provider
+            .complete(&request(), &cancel, &mut sink)
+            .expect_err("无终态事件应由流级重试处理");
+        assert!(matches!(error, ProviderError::Stream(_)));
+        assert_eq!(sink.text, "半截");
+    }
+
+    #[test]
+    fn openai_responses_respects_custom_model_capabilities() {
+        let transport = MockTransport::new(vec![MockOutcome::Sse(responses_sse(&[
+            r#"{"type":"response.output_text.delta","delta":"答"}"#,
+            r#"{"type":"response.completed","response":{"status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}"#,
+        ]))]);
+        let config = agent_models::normalize_local_custom_model(&json!({
+            "id": "gpt-5",
+            "temperature": 0.25,
+            "maxOutputTokens": 2048,
+            "supportsToolCall": false,
+            "supportsReasoning": false
+        }))
+        .unwrap();
+        let provider = responses_provider(transport.clone(), Some(config));
+        let mut chat_request = request();
+        chat_request.tools = vec![ToolSpec {
+            name: "echo".to_string(),
+            description: "e".to_string(),
+            parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
+        }];
+        chat_request.reasoning_effort = Some("high".to_string());
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        provider
+            .complete(&chat_request, &cancel, &mut sink)
+            .expect("mock 应成功");
+        let body: Value = serde_json::from_str(&transport.requests()[0]).unwrap();
+        assert!(body.get("tools").is_none());
+        assert!(body.get("tool_choice").is_none());
+        assert!(body.get("reasoning").is_none());
+        assert_eq!(body["temperature"], 0.25);
+        assert_eq!(body["max_output_tokens"], 2048);
+    }
+
+    #[test]
+    fn with_openai_api_selects_transport_and_rejects_unknown() {
+        let transport = MockTransport::new(vec![MockOutcome::Sse(openai_sse("答", "stop", None))]);
+        let make = || {
+            HttpProvider::for_test_transport(
+                Some("openai"),
+                "https://api.openai.com/v1",
+                "sk-test",
+                "gpt-5",
+                transport.clone(),
+                RetryConfig {
+                    request_max_retries: 0,
+                    stream_max_retries: 0,
+                    base_delay_ms: 1,
+                },
+            )
+            .unwrap()
+        };
+        assert!(make().with_openai_api(Some("bogus")).is_err());
+        let provider = make().with_openai_api(Some("chat")).unwrap();
+        let cancel = CancelToken::new();
+        let mut sink = RecordingSink::default();
+        provider
+            .complete(&request(), &cancel, &mut sink)
+            .expect("chat 端点 mock 应成功");
+        assert!(transport.urls()[0].ends_with("/chat/completions"));
     }
 }

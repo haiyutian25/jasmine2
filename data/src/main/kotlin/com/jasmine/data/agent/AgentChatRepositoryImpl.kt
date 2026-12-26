@@ -86,6 +86,7 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     override fun loadConfig(): ChatProviderConfig = ChatProviderConfig(
         protocol = prefs.getString(KEY_PROTOCOL, "openai").orEmpty().ifBlank { "openai" },
+        api = prefs.getString(KEY_API, "chat").orEmpty().ifBlank { "chat" },
         baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
         model = prefs.getString(KEY_MODEL, "").orEmpty(),
         apiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
@@ -95,6 +96,7 @@ class AgentChatRepositoryImpl @Inject constructor(
     override fun saveConfig(config: ChatProviderConfig) {
         prefs.edit()
             .putString(KEY_PROTOCOL, config.protocol)
+            .putString(KEY_API, config.api)
             .putString(KEY_BASE_URL, config.baseUrl)
             .putString(KEY_MODEL, config.model)
             .putString(KEY_API_KEY, config.apiKey)
@@ -167,6 +169,7 @@ class AgentChatRepositoryImpl @Inject constructor(
             prompt = message,
             conversationId = conversationId?.trim()?.ifBlank { null },
             protocol = config.protocol.trim().ifBlank { null },
+            api = config.api.trim().ifBlank { null },
             baseUrl = config.baseUrl.trim(),
             apiKey = config.apiKey.trim(),
             model = config.model.trim(),
@@ -251,28 +254,11 @@ class AgentChatRepositoryImpl @Inject constructor(
                 baseUrl.trim(),
                 model.trim(),
             )
-            val cleanModel = model.trim().removePrefix("custom-local:")
-            val profile = listModelProfiles().firstOrNull {
-                it.model == cleanModel || it.id == cleanModel
-            }
-            if (profile != null && profile.supportsReasoning && profile.effortLevels.isNotEmpty()) {
-                // 模型配置里选了什么档位，聊天面板就展示什么档位（含 none；Rust 档位表会过滤 none）。
-                val options = profile.effortLevels.map { ChatReasoningEffortOption(it, it) }
-                val defaultValue = profile.defaultEffort.takeIf { it in profile.effortLevels }
-                    ?: table.defaultValue.takeIf { it in profile.effortLevels }
-                    ?: options.first().value
-                ChatReasoningEffortTable(
-                    provider = table.provider,
-                    defaultValue = defaultValue,
-                    options = options,
-                )
-            } else {
-                ChatReasoningEffortTable(
-                    provider = table.provider,
-                    defaultValue = table.defaultValue,
-                    options = table.options.map { ChatReasoningEffortOption(it.value, it.label) },
-                )
-            }
+            ChatReasoningEffortTable(
+                provider = table.provider,
+                defaultValue = table.defaultValue,
+                options = table.options.map { ChatReasoningEffortOption(it.value, it.label) },
+            )
         }.getOrElse { error ->
             logger.error("Failed to load reasoning effort table", error)
             ChatReasoningEffortTable(provider = "generic", defaultValue = "", options = emptyList())
@@ -578,6 +564,7 @@ class AgentChatRepositoryImpl @Inject constructor(
     private companion object {
         const val PREFS_NAME = "agent_chat_config"
         const val KEY_PROTOCOL = "protocol"
+        const val KEY_API = "api"
         const val KEY_BASE_URL = "base_url"
         const val KEY_MODEL = "model"
         const val KEY_API_KEY = "api_key"

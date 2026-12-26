@@ -116,6 +116,8 @@ pub struct SessionRequest {
     pub conversation_id: Option<String>,
     /// `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。
     pub protocol: Option<String>,
+    /// OpenAI 端点：`chat`（缺省，`/chat/completions`）或 `responses`（`/responses`）。
+    pub api: Option<String>,
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -778,6 +780,7 @@ impl AgentRuntime {
     ) -> Result<Arc<SessionHandle>, AgentFfiError> {
         let mut runtime_config = RuntimeConfig {
             protocol: request.protocol,
+            api: request.api,
             base_url: request.base_url,
             api_key: request.api_key,
             model: request.model,
@@ -859,7 +862,12 @@ impl AgentRuntime {
             code: "E_MODEL_CONFIG".to_string(),
             detail: error.to_string(),
         })?
-        .with_model_config(runtime_config.model_config.clone());
+        .with_model_config(runtime_config.model_config.clone())
+        .with_openai_api(runtime_config.api.as_deref())
+        .map_err(|error| AgentFfiError::Session {
+            code: "E_MODEL_CONFIG".to_string(),
+            detail: error.to_string(),
+        })?;
 
         let artifact = Arc::clone(&self.artifact);
         let registry = Arc::clone(&self.registry);
@@ -1321,6 +1329,7 @@ mod tests {
             prompt: "你好".to_string(),
             conversation_id: None,
             protocol: Some("openai".to_string()),
+            api: None,
             base_url: "https://example.com/v1".to_string(),
             api_key: "sk-test".to_string(),
             model: "demo".to_string(),
@@ -1438,6 +1447,7 @@ mod tests {
             prompt: "你好".to_string(),
             conversation_id,
             protocol: Some("openai".to_string()),
+            api: None,
             base_url: "https://example.com/v1".to_string(),
             api_key: "sk-test".to_string(),
             model: "demo".to_string(),
@@ -1833,6 +1843,7 @@ mod tests {
             prompt: "调用 echo 工具".to_string(),
             conversation_id: Some("conv_test".to_string()),
             protocol: Some("openai".to_string()),
+            api: None,
             base_url: format!("http://127.0.0.1:{port}"),
             api_key: "sk-test".to_string(),
             model: "demo".to_string(),
@@ -1999,5 +2010,144 @@ mod tests {
 
         assert!(runtime.delete_conversation("conv_test".to_string()));
         assert!(runtime.list_conversations().is_empty());
+    }
+
+    #[test]
+    fn unknown_openai_api_returns_structured_config_error() {
+        let runtime =
+            AgentRuntime::new(temp_storage("bad-api").to_string_lossy().to_string()).unwrap();
+        let listener = Arc::new(NoopListener);
+        let request = SessionRequest {
+            prompt: "你好".to_string(),
+            conversation_id: None,
+            protocol: Some("openai".to_string()),
+            api: Some("bogus".to_string()),
+            base_url: "https://example.com/v1".to_string(),
+            api_key: "sk-test".to_string(),
+            model: "demo".to_string(),
+            reasoning_effort: None,
+        };
+        let error = match runtime.start_session(request, listener) {
+            Ok(_) => panic!("未知 OpenAI 端点必须拒绝"),
+            Err(error) => error,
+        };
+        match error {
+            AgentFfiError::Session { code, .. } => assert_eq!(code, "E_MODEL_CONFIG"),
+            other => panic!("期望 E_MODEL_CONFIG，实际 {other:?}"),
+        }
+    }
+
+    #[test]
+    fn responses_api_routes_session_to_responses_endpoint() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end;
+            loop {
+                let count = stream.read(&mut chunk).unwrap();
+                if count == 0 {
+                    panic!("请求未完成");
+                }
+                buffer.extend_from_slice(&chunk[..count]);
+                if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    header_end = position + 4;
+                    break;
+                }
+            }
+            let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            while buffer.len() < header_end + content_length {
+                let count = stream.read(&mut chunk).unwrap();
+                if count == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..count]);
+            }
+            let path = headers
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            let sse = concat!(
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"想一下\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"你好\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"你好\"}]}],\"usage\":{\"input_tokens\":12,\"output_tokens\":3}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse}"
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            path
+        });
+
+        let runtime =
+            AgentRuntime::new(temp_storage("responses-e2e").to_string_lossy().to_string()).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let session_listener = Arc::new(ChannelListener { sender });
+        let request = SessionRequest {
+            prompt: "你好".to_string(),
+            conversation_id: None,
+            protocol: Some("openai".to_string()),
+            api: Some("responses".to_string()),
+            base_url: format!("http://127.0.0.1:{port}"),
+            api_key: "sk-test".to_string(),
+            model: "demo".to_string(),
+            reasoning_effort: None,
+        };
+        let _handle = runtime.start_session(request, session_listener).unwrap();
+        let mut events = Vec::new();
+        loop {
+            match receiver.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(SessionEvent::Finished) => {
+                    events.push(SessionEvent::Finished);
+                    break;
+                }
+                Ok(event) => events.push(event),
+                Err(error) => panic!("等待会话结束超时：{error}，已收到 {events:?}"),
+            }
+        }
+        let path = server.join().unwrap();
+        assert_eq!(path, "/responses", "api=responses 应调用 /responses 端点");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::Delta(FfiDeltaKind::Reasoning, text) if text == "想一下"
+            )),
+            "思考增量必须单独回传：{events:?}"
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "你好"
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SessionEvent::Error(_, _))),
+            "Responses 会话不应产生错误：{events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                SessionEvent::ContextUsage(snapshot) if snapshot.last_tokens == 12
+            )),
+            "Responses usage 应驱动上下文用量快照：{events:?}"
+        );
     }
 }

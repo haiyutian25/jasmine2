@@ -43,6 +43,8 @@ data class ChatConversation(
  */
 data class ChatProviderConfig(
     val protocol: String = "openai",
+    /** OpenAI 端点：`chat`（Chat Completions，缺省）或 `responses`（Responses API）。 */
+    val api: String = "chat",
     val baseUrl: String = "",
     val model: String = "",
     val apiKey: String = "",
