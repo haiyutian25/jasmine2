@@ -11,15 +11,29 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +52,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -53,9 +69,13 @@ import com.jasmine.core.designsystem.floating.nav.FloatingNavStyle
 import com.jasmine.core.designsystem.floating.nav.NavIcons
 import com.jasmine.core.ui.HandlePendingEffects
 import com.jasmine.core.ui.asString
+import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.NavigationStyle
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun HomeScreen(
@@ -305,7 +325,7 @@ internal fun HomeScreen(
                     ),
             )
 
-            // 侧边栏：从左侧滑出，绘制在主界面前方；内容暂保持空白。
+            // 侧边栏：从左侧滑出，绘制在主界面前方；展示历史会话管理与新建对话入口。
             Surface(
                 modifier = Modifier
                     .width(drawerWidth)
@@ -317,15 +337,119 @@ internal fun HomeScreen(
                 color = MaterialTheme.colorScheme.surface,
                 shadowElevation = 18.dp,
             ) {
-                Box(Modifier.fillMaxSize())
+                SidebarContent(
+                    conversations = state.conversations,
+                    onNewConversation = {
+                        closeSidebar()
+                        viewModel.onEvent(HomeUiEvent.NewConversation)
+                    },
+                    onOpenConversation = { id ->
+                        closeSidebar()
+                        viewModel.onEvent(HomeUiEvent.OpenConversation(id))
+                    },
+                    onDeleteConversation = { id ->
+                        viewModel.onEvent(HomeUiEvent.DeleteConversation(id))
+                    },
+                )
             }
         }
     }
 }
 
+@Composable
+private fun SidebarContent(
+    conversations: List<ChatConversationSummary>,
+    onNewConversation: () -> Unit,
+    onOpenConversation: (String) -> Unit,
+    onDeleteConversation: (String) -> Unit,
+) {
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Text(
+            text = "历史对话",
+            color = onSurface,
+            fontSize = 17.sp,
+            modifier = Modifier.padding(start = 20.dp, top = 18.dp, bottom = 10.dp),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .background(
+                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                    RoundedCornerShape(14.dp),
+                )
+                .clickable(onClick = onNewConversation)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Add,
+                contentDescription = null,
+                tint = onSurface,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Text(text = "新建对话", color = onSurface, fontSize = 15.sp)
+        }
+        if (conversations.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "暂无历史对话", color = muted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentPadding = PaddingValues(vertical = 6.dp),
+            ) {
+                items(conversations, key = { it.id }) { conversation ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenConversation(conversation.id) }
+                            .padding(start = 20.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = conversation.title,
+                                color = onSurface,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${formatConversationTime(conversation.updatedAt)} · ${conversation.messageCount} 条消息",
+                                color = muted,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        IconButton(onClick = { onDeleteConversation(conversation.id) }) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = "删除对话",
+                                tint = muted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatConversationTime(timestamp: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+
 /** 悬浮导航的两个目标页。 */
-private enum class NavTab(val titleRes: Int) {
-    CHAT(R.string.nav_chat),
+private enum class NavTab(val titleRes: Int) {    CHAT(R.string.nav_chat),
     SETTINGS(R.string.settings_title),
 }
 

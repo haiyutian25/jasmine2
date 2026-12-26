@@ -791,6 +791,16 @@ internal object IntegrityCheckingUniffiLib {
     }
 
     internal fun ensureInitialized() = Unit
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_create_conversation(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_delete_conversation(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_get_conversation(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_list_conversations(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_new_conversation_id(
+    ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_preview(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_start_session(
@@ -810,6 +820,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_sessionhandle_cancel(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_sessionhandle_conversation_id(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_sessionhandle_is_cancelled(
     ): Int
@@ -841,8 +853,18 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_agent_ffi_fn_free_agentruntime(`handle`: Long,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_agent_ffi_fn_constructor_agentruntime_new(uniffi_out_err: Pointer, 
+    external fun uniffi_agent_ffi_fn_constructor_agentruntime_new(`storageDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_agent_ffi_fn_method_agentruntime_create_conversation(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_agent_ffi_fn_method_agentruntime_delete_conversation(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_agent_ffi_fn_method_agentruntime_get_conversation(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_agent_ffi_fn_method_agentruntime_list_conversations(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_agent_ffi_fn_method_agentruntime_new_conversation_id(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_preview(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_start_session(`ptr`: Long,`request`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
@@ -873,6 +895,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_agent_ffi_fn_method_sessionhandle_cancel(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_agent_ffi_fn_method_sessionhandle_conversation_id(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_sessionhandle_is_cancelled(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Byte
     external fun ffi_agent_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
@@ -994,10 +1018,25 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_create_conversation() and 0xFFFF) != 23368) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_delete_conversation() and 0xFFFF) != 375) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_get_conversation() and 0xFFFF) != 3391) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_list_conversations() and 0xFFFF) != 35913) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_new_conversation_id() and 0xFFFF) != 23240) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_preview() and 0xFFFF) != 54376) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_start_session() and 0xFFFF) != 15707) {
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_start_session() and 0xFFFF) != 63091) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_delta() and 0xFFFF) != 43859) {
@@ -1024,10 +1063,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_agent_ffi_checksum_method_sessionhandle_cancel() and 0xFFFF) != 46552) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_agent_ffi_checksum_method_sessionhandle_conversation_id() and 0xFFFF) != 25027) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_agent_ffi_checksum_method_sessionhandle_is_cancelled() and 0xFFFF) != 24644) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_agent_ffi_checksum_constructor_agentruntime_new() and 0xFFFF) != 7307) {
+    if ((lib.uniffi_agent_ffi_checksum_constructor_agentruntime_new() and 0xFFFF) != 17050) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -1443,12 +1485,43 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 public interface AgentRuntimeInterface {
     
     /**
+     * 预分配一个草稿会话（对齐 codex `thread/start` 的延迟物化）：
+     * 返回会话 ID 与空消息，不落盘、不出现在历史列表；首次保存消息时才物化。
+     */
+    fun `createConversation`(): FfiConversation
+    
+    /**
+     * 删除一个历史会话。
+     */
+    fun `deleteConversation`(`id`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * 读取一个历史会话的完整消息。
+     */
+    fun `getConversation`(`id`: kotlin.String): FfiConversation?
+    
+    /**
+     * 历史会话列表（按最近更新时间倒序）。
+     */
+    fun `listConversations`(): List<FfiConversationSummary>
+    
+    /**
+     * 生成一个新的会话 ID（仅预分配 ID，不落盘；新建对话请用 `create_conversation`）。
+     */
+    fun `newConversationId`(): kotlin.String
+    
+    /**
      * 装配预览查询：一次性解析内嵌产物，无运行时装配开销。
      */
     fun `preview`(): AssemblyPreview
     
     /**
      * 启动会话：立即返回句柄；流式输出与错误经监听器回调。
+     *
+     * `conversation_id` 为已有会话时从其历史继续；为已预分配的草稿会话时视作新会话；
+     * 其余不存在的 ID 返回 `E_CONVERSATION_NOT_FOUND`（对齐 codex `thread/resume`）。
+     * 为空时由 Rust 预分配草稿会话（对齐 `thread/start`）。消息在上下文每次追加后
+     * 增量写回存储，草稿会话在第一条消息写入时才落盘。
      */
     fun `startSession`(`request`: SessionRequest, `listener`: FfiSessionListener): SessionHandle
     
@@ -1481,14 +1554,15 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
     }
     /**
      * FFI 初始化：注册集合一致性校验 + 内嵌产物指纹自校验 + 格式版本检查；
-     * 任一失败返回结构化错误，拒绝提供服务。
+     * 任一失败返回结构化错误，拒绝提供服务。`storage_dir` 用于 Rust 侧持久化会话历史。
      */
-    constructor() :
+    constructor(`storageDir`: kotlin.String) :
         this(UniffiWithHandle, 
     uniffiRustCallWithError(AgentFfiException) { _status ->
     UniffiLib.uniffi_agent_ffi_fn_constructor_agentruntime_new(
     
-        _status)
+        
+        FfiConverterString.lower(`storageDir`),_status)
 }
     )
 
@@ -1575,6 +1649,89 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
 
     
     /**
+     * 预分配一个草稿会话（对齐 codex `thread/start` 的延迟物化）：
+     * 返回会话 ID 与空消息，不落盘、不出现在历史列表；首次保存消息时才物化。
+     */override fun `createConversation`(): FfiConversation {
+            return FfiConverterTypeFfiConversation.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_create_conversation(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 删除一个历史会话。
+     */override fun `deleteConversation`(`id`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_delete_conversation(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 读取一个历史会话的完整消息。
+     */override fun `getConversation`(`id`: kotlin.String): FfiConversation? {
+            return FfiConverterOptionalTypeFfiConversation.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_get_conversation(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 历史会话列表（按最近更新时间倒序）。
+     */override fun `listConversations`(): List<FfiConversationSummary> {
+            return FfiConverterSequenceTypeFfiConversationSummary.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_list_conversations(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 生成一个新的会话 ID（仅预分配 ID，不落盘；新建对话请用 `create_conversation`）。
+     */override fun `newConversationId`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_new_conversation_id(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * 装配预览查询：一次性解析内嵌产物，无运行时装配开销。
      */override fun `preview`(): AssemblyPreview {
             return FfiConverterTypeAssemblyPreview.lift(
@@ -1592,6 +1749,11 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
     
     /**
      * 启动会话：立即返回句柄；流式输出与错误经监听器回调。
+     *
+     * `conversation_id` 为已有会话时从其历史继续；为已预分配的草稿会话时视作新会话；
+     * 其余不存在的 ID 返回 `E_CONVERSATION_NOT_FOUND`（对齐 codex `thread/resume`）。
+     * 为空时由 Rust 预分配草稿会话（对齐 `thread/start`）。消息在上下文每次追加后
+     * 增量写回存储，草稿会话在第一条消息写入时才落盘。
      */
     @Throws(AgentFfiException::class)override fun `startSession`(`request`: SessionRequest, `listener`: FfiSessionListener): SessionHandle {
             return FfiConverterTypeSessionHandle.lift(
@@ -2259,6 +2421,11 @@ public interface SessionHandleInterface {
      */
     fun `cancel`()
     
+    /**
+     * 本次会话所属的会话 ID（新建会话时由 Rust 生成）。
+     */
+    fun `conversationId`(): kotlin.String
+    
     fun `isCancelled`(): kotlin.Boolean
     
     companion object
@@ -2383,6 +2550,22 @@ open class SessionHandle: Disposable, AutoCloseable, SessionHandleInterface
 }
     }
     
+    
+
+    
+    /**
+     * 本次会话所属的会话 ID（新建会话时由 Rust 生成）。
+     */override fun `conversationId`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_sessionhandle_conversation_id(
+        it,
+        _status)
+}
+    }
+    )
+    }
     
 
     override fun `isCancelled`(): kotlin.Boolean {
@@ -2531,6 +2714,108 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
             FfiConverterOptionalString.write(value.`modelCredential`, buf)
             FfiConverterUInt.write(value.`loopMaxIterations`, buf)
             FfiConverterString.write(value.`loopTermination`, buf)
+    }
+}
+
+
+
+/**
+ * 完整历史会话。
+ */
+data class FfiConversation (
+    var `id`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `updatedAtMs`: kotlin.ULong
+    , 
+    var `messages`: List<FfiMessage>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiConversation: FfiConverterRustBuffer<FfiConversation> {
+    override fun read(buf: ByteBuffer): FfiConversation {
+        return FfiConversation(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterSequenceTypeFfiMessage.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiConversation) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterULong.allocationSize(value.`updatedAtMs`) +
+            FfiConverterSequenceTypeFfiMessage.allocationSize(value.`messages`)
+    )
+
+    override fun write(value: FfiConversation, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterULong.write(value.`updatedAtMs`, buf)
+            FfiConverterSequenceTypeFfiMessage.write(value.`messages`, buf)
+    }
+}
+
+
+
+/**
+ * 历史会话摘要（侧边栏列表使用）。
+ */
+data class FfiConversationSummary (
+    var `id`: kotlin.String
+    , 
+    var `title`: kotlin.String
+    , 
+    var `updatedAtMs`: kotlin.ULong
+    , 
+    var `messageCount`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiConversationSummary: FfiConverterRustBuffer<FfiConversationSummary> {
+    override fun read(buf: ByteBuffer): FfiConversationSummary {
+        return FfiConversationSummary(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiConversationSummary) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`title`) +
+            FfiConverterULong.allocationSize(value.`updatedAtMs`) +
+            FfiConverterUInt.allocationSize(value.`messageCount`)
+    )
+
+    override fun write(value: FfiConversationSummary, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`title`, buf)
+            FfiConverterULong.write(value.`updatedAtMs`, buf)
+            FfiConverterUInt.write(value.`messageCount`, buf)
     }
 }
 
@@ -2771,9 +3056,9 @@ data class SessionRequest (
     var `prompt`: kotlin.String
     , 
     /**
-     * 本轮之前的结构化对话历史（不含当前消息）。
+     * 目标会话 ID；为空时由 Rust 新建一个会话 ID（可通过 SessionHandle 获取）。
      */
-    var `history`: List<FfiMessage>
+    var `conversationId`: kotlin.String?
     , 
     /**
      * `openai` / `anthropic` / `gemini`；留空按 OpenAI 兼容处理。
@@ -2802,7 +3087,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
     override fun read(buf: ByteBuffer): SessionRequest {
         return SessionRequest(
             FfiConverterString.read(buf),
-            FfiConverterSequenceTypeFfiMessage.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
@@ -2812,7 +3097,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
 
     override fun allocationSize(value: SessionRequest) = (
             FfiConverterString.allocationSize(value.`prompt`) +
-            FfiConverterSequenceTypeFfiMessage.allocationSize(value.`history`) +
+            FfiConverterOptionalString.allocationSize(value.`conversationId`) +
             FfiConverterOptionalString.allocationSize(value.`protocol`) +
             FfiConverterString.allocationSize(value.`baseUrl`) +
             FfiConverterString.allocationSize(value.`apiKey`) +
@@ -2821,7 +3106,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
 
     override fun write(value: SessionRequest, buf: ByteBuffer) {
             FfiConverterString.write(value.`prompt`, buf)
-            FfiConverterSequenceTypeFfiMessage.write(value.`history`, buf)
+            FfiConverterOptionalString.write(value.`conversationId`, buf)
             FfiConverterOptionalString.write(value.`protocol`, buf)
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`apiKey`, buf)
@@ -3113,6 +3398,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeFfiConversation: FfiConverterRustBuffer<FfiConversation?> {
+    override fun read(buf: ByteBuffer): FfiConversation? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFfiConversation.read(buf)
+    }
+
+    override fun allocationSize(value: FfiConversation?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFfiConversation.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FfiConversation?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFfiConversation.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -3131,6 +3448,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiConversationSummary: FfiConverterRustBuffer<List<FfiConversationSummary>> {
+    override fun read(buf: ByteBuffer): List<FfiConversationSummary> {
+        val len = buf.getInt()
+        return List<FfiConversationSummary>(len) {
+            FfiConverterTypeFfiConversationSummary.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiConversationSummary>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiConversationSummary.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiConversationSummary>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiConversationSummary.write(it, buf)
         }
     }
 }

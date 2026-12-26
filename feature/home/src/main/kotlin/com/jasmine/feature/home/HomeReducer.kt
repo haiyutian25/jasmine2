@@ -88,6 +88,17 @@ internal object HomeReducer {
             isSending = false,
             error = null,
         )
+        is HomeMutation.ConversationsLoaded -> state.copy(conversations = mutation.conversations)
+        is HomeMutation.ConversationOpened -> state.copy(
+            messages = mutation.messages,
+            input = "",
+            attachments = emptyList(),
+            isSending = false,
+            error = null,
+        )
+        is HomeMutation.ConversationDeleted -> state.copy(
+            conversations = state.conversations.filterNot { it.id == mutation.id },
+        )
         is HomeMutation.NavigationStyleLoaded -> state.copy(navigationStyle = mutation.style)
         is HomeMutation.AppThemeLoaded -> state.copy(appTheme = mutation.theme)
         is HomeMutation.AppLanguageLoaded -> state.copy(appLanguage = mutation.language)

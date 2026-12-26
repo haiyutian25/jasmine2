@@ -16,7 +16,6 @@ import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
-import com.jasmine.domain.model.ChatTurn
 import com.jasmine.domain.model.NavigationStyle
 import com.jasmine.domain.repository.AgentChatRepository
 import com.jasmine.domain.repository.AppLanguageRepository
@@ -57,6 +56,7 @@ internal class HomeViewModel @Inject constructor(
     private var activeAssistantId: Long? = null
     private var reasoningMessageId: Long? = null
     private var reasoningStartedAt: Long? = null
+    private var currentConversationId: String? = null
 
     /** 待安装的 APK 路径；界面取走并拉起安装器后置空。 */
     val pendingInstall = MutableStateFlow<String?>(null)
@@ -65,6 +65,7 @@ internal class HomeViewModel @Inject constructor(
         // 上次留下的安装包在这里清掉：安装器读完就不会再用它了，留着只会一直占空间。
         checkForUpdateUseCase.clearDownloadedApks()
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
+        dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
         // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
         dispatch(HomeMutation.AppLanguageLoaded(appLanguageRepository.current()))
         viewModelScope.launch {
@@ -86,6 +87,8 @@ internal class HomeViewModel @Inject constructor(
             HomeUiEvent.SendMessage -> sendMessage()
             HomeUiEvent.CancelGeneration -> cancelGeneration()
             HomeUiEvent.NewConversation -> newConversation()
+            is HomeUiEvent.OpenConversation -> openConversation(event.id)
+            is HomeUiEvent.DeleteConversation -> deleteConversation(event.id)
             is HomeUiEvent.AddAttachment -> dispatch(HomeMutation.ChatAttachmentAdded(event.name))
             is HomeUiEvent.RemoveAttachment -> dispatch(HomeMutation.ChatAttachmentRemoved(event.index))
             is HomeUiEvent.SaveConfig -> {
@@ -142,9 +145,6 @@ internal class HomeViewModel @Inject constructor(
             )
             return
         }
-        val history = state.messages
-            .filter { it.role == ChatRole.USER || (it.content.isNotBlank() && it.error == null) }
-            .map { ChatTurn(it.role, it.content) }
         val userId = messageIds.getAndIncrement()
         val assistantId = messageIds.getAndIncrement()
         dispatch(HomeMutation.ChatSendStarted(userId, assistantId, fullMessage))
@@ -153,8 +153,11 @@ internal class HomeViewModel @Inject constructor(
         reasoningStartedAt = null
         chatJob = viewModelScope.launch {
             try {
-                agentChatRepository.stream(history, fullMessage, config).collect { event ->
+                agentChatRepository.stream(currentConversationId, fullMessage, config).collect { event ->
                     when (event) {
+                        is ChatStreamEvent.ConversationStarted -> {
+                            currentConversationId = event.id
+                        }
                         is ChatStreamEvent.Delta -> {
                             if (event.kind == ChatDeltaKind.REASONING) {
                                 if (reasoningMessageId != assistantId) {
@@ -182,10 +185,12 @@ internal class HomeViewModel @Inject constructor(
                         is ChatStreamEvent.Failed -> {
                             finishReasoning(assistantId)
                             dispatch(HomeMutation.ChatFailed(assistantId, event.message))
+                            refreshConversations()
                         }
                         ChatStreamEvent.Completed -> {
                             finishReasoning(assistantId)
                             dispatch(HomeMutation.ChatCompleted(assistantId))
+                            refreshConversations()
                         }
                     }
                 }
@@ -194,6 +199,7 @@ internal class HomeViewModel @Inject constructor(
             } catch (error: Exception) {
                 logger.error("Chat stream failed", error)
                 dispatch(HomeMutation.ChatFailed(assistantId, error.message ?: "对话失败"))
+                refreshConversations()
             } finally {
                 if (activeAssistantId == assistantId) activeAssistantId = null
             }
@@ -222,9 +228,10 @@ internal class HomeViewModel @Inject constructor(
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
+        refreshConversations()
     }
 
-    /** 新对话：停止进行中的生成并清空消息列表，Rust 侧下一轮不再收到旧历史。 */
+    /** 新对话：停止进行中的生成，由 Rust 立即创建并落盘空会话（对齐 codex thread/start）。 */
     private fun newConversation() {
         if (uiState.value.isSending) {
             cancelGeneration()
@@ -232,7 +239,63 @@ internal class HomeViewModel @Inject constructor(
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
+        val conversation = agentChatRepository.createConversation()
+        currentConversationId = conversation?.id
         dispatch(HomeMutation.ConversationCleared)
+        refreshConversations()
+    }
+
+    /** 打开一条历史会话：历史内容由 Rust 会话存储恢复。 */
+    private fun openConversation(id: String) {
+        if (uiState.value.isSending) {
+            cancelGeneration()
+        }
+        val conversation = agentChatRepository.getConversation(id) ?: return
+        currentConversationId = conversation.id
+        activeAssistantId = null
+        reasoningMessageId = null
+        reasoningStartedAt = null
+        dispatch(
+            HomeMutation.ConversationOpened(
+                id = conversation.id,
+                messages = conversation.messages.map { turn ->
+                    ChatMessageUi(
+                        id = messageIds.getAndIncrement(),
+                        role = turn.role,
+                        content = turn.content,
+                        toolCards = turn.toolCalls.map { tool ->
+                            ChatToolCardUi(
+                                title = if (tool.isError) "工具 · ${tool.name}（失败）" else "工具 · ${tool.name}",
+                                detail = tool.output?.takeIf { it.isNotBlank() } ?: tool.arguments,
+                                isRunning = false,
+                                isError = tool.isError,
+                            )
+                        },
+                    )
+                },
+            ),
+        )
+    }
+
+    private fun deleteConversation(id: String) {
+        val wasCurrent = currentConversationId == id
+        if (wasCurrent && uiState.value.isSending) {
+            cancelGeneration()
+        }
+        agentChatRepository.deleteConversation(id)
+        refreshConversations()
+        if (wasCurrent) {
+            currentConversationId = null
+            activeAssistantId = null
+            reasoningMessageId = null
+            reasoningStartedAt = null
+            dispatch(HomeMutation.ConversationCleared)
+        }
+    }
+
+    /** 历史列表始终来自 Rust 会话存储。 */
+    private fun refreshConversations() {
+        dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
     }
 
     /**

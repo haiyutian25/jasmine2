@@ -6,8 +6,36 @@ enum class ChatRole { USER, ASSISTANT }
 /** 流式增量的类型：正文或推理模型的思考内容。 */
 enum class ChatDeltaKind { TEXT, REASONING }
 
-/** 一轮对话内容，用于把历史交给模型。 */
-data class ChatTurn(val role: ChatRole, val content: String)
+/** 历史会话中一次工具调用及结果的展示记录。 */
+data class ChatToolRecord(
+    val name: String,
+    val arguments: String,
+    val output: String? = null,
+    val isError: Boolean = false,
+)
+
+/** 一轮对话内容（含助手工具调用记录，用于展示与恢复）。 */
+data class ChatTurn(
+    val role: ChatRole,
+    val content: String,
+    val toolCalls: List<ChatToolRecord> = emptyList(),
+)
+
+/** 历史会话摘要（由 Rust 会话存储提供，侧边栏列表展示）。 */
+data class ChatConversationSummary(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val messageCount: Int,
+)
+
+/** 从 Rust 会话存储恢复的历史对话。 */
+data class ChatConversation(
+    val id: String,
+    val title: String,
+    val updatedAt: Long,
+    val messages: List<ChatTurn>,
+)
 
 /**
  * 模型供应商配置：协议、端点、模型名与密钥都由用户在聊天页配置，
@@ -31,5 +59,7 @@ sealed interface ChatStreamEvent {
         val isError: Boolean,
     ) : ChatStreamEvent
     data class Failed(val message: String) : ChatStreamEvent
+    /** 会话所属的会话 ID（新建会话时由 Rust 生成并回传）。 */
+    data class ConversationStarted(val id: String) : ChatStreamEvent
     data object Completed : ChatStreamEvent
 }

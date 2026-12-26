@@ -1,13 +1,16 @@
 package com.jasmine.domain.repository
 
+import com.jasmine.domain.model.ChatConversation
+import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatStreamEvent
-import com.jasmine.domain.model.ChatTurn
 import kotlinx.coroutines.flow.Flow
 
 /**
  * Rust Agent 的聊天端口：数据层通过 UniFFI 接入编译期内嵌的装配产物，
  * 领域层与功能层只认识这个接口与流式事件。
+ *
+ * 历史会话的新建、保存、列表、恢复与删除均由 Rust 侧实现，Android 只负责展示与触发操作。
  */
 interface AgentChatRepository {
     /** 读取上次保存的模型供应商配置。 */
@@ -19,14 +22,27 @@ interface AgentChatRepository {
     /**
      * 发送当前用户消息并流式返回回复。
      *
-     * @param history 本轮之前已完成的对话历史（不含当前消息）。
+     * @param conversationId 会话 ID；为空时由 Rust 新建会话并通过
+     *   [ChatStreamEvent.ConversationStarted] 回传新 ID。
      * @param message 当前用户输入。
      */
     fun stream(
-        history: List<ChatTurn>,
+        conversationId: String?,
         message: String,
         config: ChatProviderConfig,
     ): Flow<ChatStreamEvent>
+
+    /** 读取 Rust 侧保存的历史会话列表。 */
+    fun listConversations(): List<ChatConversationSummary>
+
+    /** 立即在 Rust 侧创建并落盘一个空会话（对齐 codex thread/start）。 */
+    fun createConversation(): ChatConversation?
+
+    /** 读取某个历史会话的消息（供恢复显示）。 */
+    fun getConversation(id: String): ChatConversation?
+
+    /** 删除某个历史会话。 */
+    fun deleteConversation(id: String): Boolean
 
     /** 取消正在进行的会话（原子取消标志，Rust 侧在循环/工具/网络边界检查）。 */
     fun cancel()

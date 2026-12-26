@@ -7,6 +7,7 @@ import com.jasmine.core.ui.UiText
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.NavigationStyle
@@ -38,6 +39,7 @@ internal data class ChatMessageUi(
 
 internal data class HomeUiState(
     val messages: List<ChatMessageUi> = emptyList(),
+    val conversations: List<ChatConversationSummary> = emptyList(),
     val input: String = "",
     val attachments: List<String> = emptyList(),
     val isSending: Boolean = false,
@@ -79,6 +81,10 @@ internal sealed interface HomeUiEvent {
     data object CancelGeneration : HomeUiEvent
     /** 清空当前对话，开启新会话。 */
     data object NewConversation : HomeUiEvent
+    /** 打开一条历史会话。 */
+    data class OpenConversation(val id: String) : HomeUiEvent
+    /** 删除一条历史会话。 */
+    data class DeleteConversation(val id: String) : HomeUiEvent
     data class AddAttachment(val name: String) : HomeUiEvent
     data class RemoveAttachment(val index: Int) : HomeUiEvent
     data class SaveConfig(val config: ChatProviderConfig) : HomeUiEvent

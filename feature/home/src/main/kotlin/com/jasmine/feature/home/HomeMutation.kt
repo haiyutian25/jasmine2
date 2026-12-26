@@ -4,6 +4,7 @@ import com.jasmine.core.common.AppError
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.NavigationStyle
@@ -30,6 +31,9 @@ internal sealed interface HomeMutation {
     data class ChatCompleted(val id: Long) : HomeMutation
     data class ChatCancelled(val id: Long) : HomeMutation
     data object ConversationCleared : HomeMutation
+    data class ConversationsLoaded(val conversations: List<ChatConversationSummary>) : HomeMutation
+    data class ConversationOpened(val id: String, val messages: List<ChatMessageUi>) : HomeMutation
+    data class ConversationDeleted(val id: String) : HomeMutation
     data class NavigationStyleLoaded(val style: NavigationStyle) : HomeMutation
     data class AppThemeLoaded(val theme: AppTheme) : HomeMutation
     data class AppLanguageLoaded(val language: AppLanguage) : HomeMutation
