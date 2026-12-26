@@ -236,6 +236,7 @@ internal fun HomeScreen(
                     onAddAttachment = { name -> viewModel.onEvent(HomeUiEvent.AddAttachment(name)) },
                     onRemoveAttachment = { index -> viewModel.onEvent(HomeUiEvent.RemoveAttachment(index)) },
                     onSaveConfig = { config -> viewModel.onEvent(HomeUiEvent.SaveConfig(config)) },
+                    onLoadReasoningEffortTable = viewModel::reasoningEffortTable,
                     onOpenSettings = { viewModel.onEvent(HomeUiEvent.OpenSettings) },
                     onDismissSettings = { viewModel.onEvent(HomeUiEvent.DismissSettings) },
                     onSelectNavigationStyle = { style -> viewModel.onEvent(HomeUiEvent.SetNavigationStyle(style)) },

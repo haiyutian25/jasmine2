@@ -102,6 +102,7 @@
     <string name="settings_model_base_url">Base URL</string>
     <string name="settings_model_name">模型名</string>
     <string name="settings_model_api_key">API Key</string>
+    <string name="settings_model_reasoning_effort">思考强度</string>
     <string name="settings_model_save">保存</string>
     <string name="settings_model_hint">配置仅保存在本机，用于聊天时调用模型。</string>
     <string name="settings_preview">模拟预览</string>

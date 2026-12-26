@@ -7,6 +7,8 @@ import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.ChatReasoningEffortOption
+import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.ChatToolRecord
@@ -59,6 +61,7 @@ class AgentChatRepositoryImpl @Inject constructor(
         baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
         model = prefs.getString(KEY_MODEL, "").orEmpty(),
         apiKey = prefs.getString(KEY_API_KEY, "").orEmpty(),
+        reasoningEffort = prefs.getString(KEY_REASONING_EFFORT, "").orEmpty(),
     )
 
     override fun saveConfig(config: ChatProviderConfig) {
@@ -67,6 +70,7 @@ class AgentChatRepositoryImpl @Inject constructor(
             .putString(KEY_BASE_URL, config.baseUrl)
             .putString(KEY_MODEL, config.model)
             .putString(KEY_API_KEY, config.apiKey)
+            .putString(KEY_REASONING_EFFORT, config.reasoningEffort)
             .apply()
     }
 
@@ -134,6 +138,7 @@ class AgentChatRepositoryImpl @Inject constructor(
             baseUrl = config.baseUrl.trim(),
             apiKey = config.apiKey.trim(),
             model = config.model.trim(),
+            reasoningEffort = config.reasoningEffort.trim().ifBlank { null },
         )
         val handle = try {
             agentRuntime.startSession(request, listener)
@@ -196,6 +201,30 @@ class AgentChatRepositoryImpl @Inject constructor(
         return runCatching { agentRuntime.deleteConversation(id) }.getOrElse { error ->
             logger.error("Failed to delete conversation $id", error)
             false
+        }
+    }
+
+    override fun reasoningEffortTable(
+        protocol: String,
+        baseUrl: String,
+        model: String,
+    ): ChatReasoningEffortTable {
+        val agentRuntime = runtime.getOrNull()
+            ?: return ChatReasoningEffortTable(provider = "generic", defaultValue = "", options = emptyList())
+        return runCatching {
+            val table = agentRuntime.reasoningEffortTable(
+                protocol.trim().ifBlank { "openai" },
+                baseUrl.trim(),
+                model.trim(),
+            )
+            ChatReasoningEffortTable(
+                provider = table.provider,
+                defaultValue = table.defaultValue,
+                options = table.options.map { ChatReasoningEffortOption(it.value, it.label) },
+            )
+        }.getOrElse { error ->
+            logger.error("Failed to load reasoning effort table", error)
+            ChatReasoningEffortTable(provider = "generic", defaultValue = "", options = emptyList())
         }
     }
 
@@ -266,5 +295,6 @@ class AgentChatRepositoryImpl @Inject constructor(
         const val KEY_BASE_URL = "base_url"
         const val KEY_MODEL = "model"
         const val KEY_API_KEY = "api_key"
+        const val KEY_REASONING_EFFORT = "reasoning_effort"
     }
 }

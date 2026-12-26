@@ -46,6 +46,21 @@ data class ChatProviderConfig(
     val baseUrl: String = "",
     val model: String = "",
     val apiKey: String = "",
+    /** 思考强度档位值（由 Rust 档位表给出，例如 DeepSeek 的 none/low/high/max）；空表示不指定。 */
+    val reasoningEffort: String = "",
+)
+
+/** 思考强度选项（档位表由 Rust 按供应商/协议维护）。 */
+data class ChatReasoningEffortOption(
+    val value: String,
+    val label: String,
+)
+
+/** 当前供应商/协议对应的思考强度档位表。 */
+data class ChatReasoningEffortTable(
+    val provider: String,
+    val defaultValue: String,
+    val options: List<ChatReasoningEffortOption>,
 )
 
 /** Agent 流式对话事件。 */

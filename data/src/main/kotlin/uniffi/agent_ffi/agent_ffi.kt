@@ -803,6 +803,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_preview(
     ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_reasoning_effort_table(
+    ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_start_session(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_delta(
@@ -866,6 +868,8 @@ internal object UniffiLib {
     external fun uniffi_agent_ffi_fn_method_agentruntime_new_conversation_id(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_preview(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_agent_ffi_fn_method_agentruntime_reasoning_effort_table(`ptr`: Long,`protocol`: RustBuffer.ByValue,`baseUrl`: RustBuffer.ByValue,`model`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_start_session(`ptr`: Long,`request`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1034,6 +1038,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_preview() and 0xFFFF) != 54376) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_reasoning_effort_table() and 0xFFFF) != 25564) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_start_session() and 0xFFFF) != 63091) {
@@ -1516,6 +1523,11 @@ public interface AgentRuntimeInterface {
     fun `preview`(): AssemblyPreview
     
     /**
+     * 查询当前供应商/协议配置下可选的思考强度档位（表的唯一来源在 Rust 协议层）。
+     */
+    fun `reasoningEffortTable`(`protocol`: kotlin.String, `baseUrl`: kotlin.String, `model`: kotlin.String): FfiReasoningEffortTable
+    
+    /**
      * 启动会话：立即返回句柄；流式输出与错误经监听器回调。
      *
      * `conversation_id` 为已有会话时从其历史继续；为已预分配的草稿会话时视作新会话；
@@ -1740,6 +1752,25 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
     UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_preview(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 查询当前供应商/协议配置下可选的思考强度档位（表的唯一来源在 Rust 协议层）。
+     */override fun `reasoningEffortTable`(`protocol`: kotlin.String, `baseUrl`: kotlin.String, `model`: kotlin.String): FfiReasoningEffortTable {
+            return FfiConverterTypeFfiReasoningEffortTable.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_reasoning_effort_table(
+        it,
+        
+        FfiConverterString.lower(`protocol`),
+        FfiConverterString.lower(`baseUrl`),
+        FfiConverterString.lower(`model`),_status)
 }
     }
     )
@@ -2873,6 +2904,96 @@ public object FfiConverterTypeFfiMessage: FfiConverterRustBuffer<FfiMessage> {
 
 
 /**
+ * 思考强度选择项（由 Rust 档位表按供应商/协议给出）。
+ */
+data class FfiReasoningEffortOption (
+    var `value`: kotlin.String
+    , 
+    var `label`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiReasoningEffortOption: FfiConverterRustBuffer<FfiReasoningEffortOption> {
+    override fun read(buf: ByteBuffer): FfiReasoningEffortOption {
+        return FfiReasoningEffortOption(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiReasoningEffortOption) = (
+            FfiConverterString.allocationSize(value.`value`) +
+            FfiConverterString.allocationSize(value.`label`)
+    )
+
+    override fun write(value: FfiReasoningEffortOption, buf: ByteBuffer) {
+            FfiConverterString.write(value.`value`, buf)
+            FfiConverterString.write(value.`label`, buf)
+    }
+}
+
+
+
+/**
+ * 某个供应商/协议对应的思考强度档位表。
+ */
+data class FfiReasoningEffortTable (
+    /**
+     * 识别出的供应商标识（deepseek / openai / anthropic / gemini / generic）。
+     */
+    var `provider`: kotlin.String
+    , 
+    var `defaultValue`: kotlin.String
+    , 
+    var `options`: List<FfiReasoningEffortOption>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiReasoningEffortTable: FfiConverterRustBuffer<FfiReasoningEffortTable> {
+    override fun read(buf: ByteBuffer): FfiReasoningEffortTable {
+        return FfiReasoningEffortTable(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFfiReasoningEffortOption.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiReasoningEffortTable) = (
+            FfiConverterString.allocationSize(value.`provider`) +
+            FfiConverterString.allocationSize(value.`defaultValue`) +
+            FfiConverterSequenceTypeFfiReasoningEffortOption.allocationSize(value.`options`)
+    )
+
+    override fun write(value: FfiReasoningEffortTable, buf: ByteBuffer) {
+            FfiConverterString.write(value.`provider`, buf)
+            FfiConverterString.write(value.`defaultValue`, buf)
+            FfiConverterSequenceTypeFfiReasoningEffortOption.write(value.`options`, buf)
+    }
+}
+
+
+
+/**
  * 历史消息中的一次助手工具调用。
  */
 data class FfiToolCall (
@@ -3070,6 +3191,11 @@ data class SessionRequest (
     var `apiKey`: kotlin.String
     , 
     var `model`: kotlin.String
+    , 
+    /**
+     * 思考强度档位（来自 `reasoning_effort_table` 的 value）；为空不指定。
+     */
+    var `reasoningEffort`: kotlin.String?
     
 ){
     
@@ -3092,6 +3218,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
         )
     }
 
@@ -3101,7 +3228,8 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterOptionalString.allocationSize(value.`protocol`) +
             FfiConverterString.allocationSize(value.`baseUrl`) +
             FfiConverterString.allocationSize(value.`apiKey`) +
-            FfiConverterString.allocationSize(value.`model`)
+            FfiConverterString.allocationSize(value.`model`) +
+            FfiConverterOptionalString.allocationSize(value.`reasoningEffort`)
     )
 
     override fun write(value: SessionRequest, buf: ByteBuffer) {
@@ -3111,6 +3239,7 @@ public object FfiConverterTypeSessionRequest: FfiConverterRustBuffer<SessionRequ
             FfiConverterString.write(value.`baseUrl`, buf)
             FfiConverterString.write(value.`apiKey`, buf)
             FfiConverterString.write(value.`model`, buf)
+            FfiConverterOptionalString.write(value.`reasoningEffort`, buf)
     }
 }
 
@@ -3504,6 +3633,34 @@ public object FfiConverterSequenceTypeFfiMessage: FfiConverterRustBuffer<List<Ff
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeFfiMessage.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFfiReasoningEffortOption: FfiConverterRustBuffer<List<FfiReasoningEffortOption>> {
+    override fun read(buf: ByteBuffer): List<FfiReasoningEffortOption> {
+        val len = buf.getInt()
+        return List<FfiReasoningEffortOption>(len) {
+            FfiConverterTypeFfiReasoningEffortOption.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FfiReasoningEffortOption>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFfiReasoningEffortOption.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FfiReasoningEffortOption>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFfiReasoningEffortOption.write(it, buf)
         }
     }
 }

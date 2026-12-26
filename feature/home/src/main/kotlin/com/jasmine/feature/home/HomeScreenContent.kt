@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -56,9 +57,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -114,6 +119,7 @@ import com.jasmine.core.ui.asString
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.NavigationStyle
 import com.openui.compose.OpenUIActionEvent
@@ -157,6 +163,9 @@ internal fun HomeScreenContent(
     onInstallUpdate: (String) -> Unit,
     onDismissError: () -> Unit,
     onRecoverBlockedActions: () -> Unit,
+    onLoadReasoningEffortTable: (String, String, String) -> ChatReasoningEffortTable = {
+            _, _, _ -> ChatReasoningEffortTable(provider = "", defaultValue = "", options = emptyList())
+    },
 ) {
     if (state.isSettingsOpen) {
         SettingsRoute(
@@ -170,6 +179,7 @@ internal fun HomeScreenContent(
             onCancelUpdateDownload = onCancelUpdateDownload,
             onInstallUpdate = onInstallUpdate,
             onSaveConfig = onSaveConfig,
+            onLoadReasoningEffortTable = onLoadReasoningEffortTable,
         )
         return
     }
@@ -183,6 +193,14 @@ internal fun HomeScreenContent(
     val context = LocalContext.current
 
     var showSheet by rememberSaveable { mutableStateOf(false) }
+    var showModelSheet by rememberSaveable { mutableStateOf(false) }
+    val composerModelName = state.config.model.trim().ifBlank { "未配置模型" }
+    val composerEffortTable = remember(state.config.protocol, state.config.baseUrl, state.config.model) {
+        onLoadReasoningEffortTable(state.config.protocol, state.config.baseUrl, state.config.model)
+    }
+    val composerEffort = state.config.reasoningEffort
+        .trim()
+        .ifBlank { composerEffortTable.defaultValue }
     var hint by remember { mutableStateOf("") }
     LaunchedEffect(hint) {
         if (hint.isNotEmpty()) {
@@ -322,6 +340,9 @@ internal fun HomeScreenContent(
                 onCancel = onCancel,
                 onAddClick = { showSheet = true },
                 onRemoveAttachment = onRemoveAttachment,
+                modelName = composerModelName,
+                levelName = composerEffort,
+                onModelClick = { showModelSheet = true },
             )
             Text(
                 text = hint,
@@ -409,6 +430,99 @@ internal fun HomeScreenContent(
             }
         }
     }
+    if (showModelSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showModelSheet = false },
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            containerColor = boxColor,
+            contentColor = fgColor,
+            dragHandle = {
+                Box(
+                    Modifier
+                        .padding(top = 12.dp, bottom = 20.dp)
+                        .size(width = 36.dp, height = 4.dp)
+                        .background(mutedColor, RoundedCornerShape(2.dp)),
+                )
+            },
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(background)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = composerModelName,
+                        color = fgColor,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = fgColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (composerEffortTable.options.isNotEmpty()) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(top = 10.dp),
+                        color = lineColor,
+                    )
+                    Text(
+                        text = "思考程度",
+                        color = mutedColor,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(background)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        composerEffortTable.options.forEach { option ->
+                            val selected = composerEffort == option.value
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (selected) fgColor else Color.Transparent)
+                                    .clickable {
+                                        onSaveConfig(
+                                            state.config.copy(reasoningEffort = option.value),
+                                        )
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    color = if (selected) background else fgColor,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -427,6 +541,9 @@ private fun ChatComposer(
     onCancel: () -> Unit,
     onAddClick: () -> Unit,
     onRemoveAttachment: (Int) -> Unit,
+    modelName: String,
+    levelName: String,
+    onModelClick: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         Column(
@@ -498,6 +615,55 @@ private fun ChatComposer(
                     onCancel = onCancel,
                 )
             }
+            // 对照原型：模型行在输入框内部底部，由顶部 1px 分割线与上方发送区域分开。
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .height(1.dp)
+                    .background(mutedColor.copy(alpha = 0.16f)),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 只有模型按钮本身可点击，不再把整行区域作为点击热区。
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onModelClick)
+                        .padding(horizontal = 2.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = modelName,
+                        color = mutedColor,
+                        fontSize = 14.sp,
+                        lineHeight = 21.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (levelName.isNotBlank()) {
+                        Text(
+                            text = "· $levelName",
+                            color = mutedColor,
+                            fontSize = 14.sp,
+                            lineHeight = 21.sp,
+                            maxLines = 1,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = "选择模型与思考程度",
+                        tint = mutedColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -549,10 +715,10 @@ private fun MainActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.88f else 1f, tween(120), label = "main-press")
-    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
         if (sending) {
             CircularProgressIndicator(
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.requiredSize(48.dp),
                 color = fgColor,
                 strokeWidth = 2.dp,
                 trackColor = lineColor,

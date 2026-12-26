@@ -14,6 +14,7 @@ import com.jasmine.core.ui.decideEffectEnqueue
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.NavigationStyle
@@ -297,6 +298,10 @@ internal class HomeViewModel @Inject constructor(
     private fun refreshConversations() {
         dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
     }
+
+    /** 供应商设置页按当前协议/端点/模型查询 Rust 思考强度档位表。 */
+    fun reasoningEffortTable(protocol: String, baseUrl: String, model: String): ChatReasoningEffortTable =
+        agentChatRepository.reasoningEffortTable(protocol, baseUrl, model)
 
     /**
      * 语言写进系统后 AppCompat 会重建 Activity；重建前先把选择写进状态，

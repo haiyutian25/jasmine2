@@ -102,6 +102,7 @@
     <string name="settings_model_base_url">Base URL</string>
     <string name="settings_model_name">Model name</string>
     <string name="settings_model_api_key">API key</string>
+    <string name="settings_model_reasoning_effort">Reasoning effort</string>
     <string name="settings_model_save">Save</string>
     <string name="settings_model_hint">Stored on this device and used when chatting with the model.</string>
     <string name="settings_preview">UI preview</string>

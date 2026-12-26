@@ -3,6 +3,7 @@ package com.jasmine.domain.repository
 import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatStreamEvent
 import kotlinx.coroutines.flow.Flow
 
@@ -43,6 +44,13 @@ interface AgentChatRepository {
 
     /** 删除某个历史会话。 */
     fun deleteConversation(id: String): Boolean
+
+    /** 查询当前协议/端点/模型对应的思考强度档位表（选择项由 Rust 侧维护）。 */
+    fun reasoningEffortTable(
+        protocol: String,
+        baseUrl: String,
+        model: String,
+    ): ChatReasoningEffortTable
 
     /** 取消正在进行的会话（原子取消标志，Rust 侧在循环/工具/网络边界检查）。 */
     fun cancel()
