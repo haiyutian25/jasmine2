@@ -38,8 +38,8 @@ android {
 
     buildTypes {
         getByName("release") {
-            // 没有签名材料时不挂签名配置，AGP 会退回调试签名，本地 releaseCheck 仍然能跑
-            signingConfig = signingConfigs.findByName("release")
+            // 没有发布签名材料时退回调试签名，本地 releaseCheck / 测试包仍然可安装
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }
