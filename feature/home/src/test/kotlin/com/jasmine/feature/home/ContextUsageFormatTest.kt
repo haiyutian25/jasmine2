@@ -4,6 +4,7 @@ import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatUsageByCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContextUsageFormatTest {
@@ -54,5 +55,17 @@ class ContextUsageFormatTest {
         )
         assertEquals(listOf("系统提示词", "工具及子智能体", "对话消息", "连接器及 MCP", "技能"), styles.map { it.label })
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), styles.map { it.tokens })
+    }
+
+    @Test
+    fun modelContextOptionsMatchSettingsAndKeepCustomValue() {
+        assertEquals("128K", tokenLabel(128_000))
+        assertEquals("300K", tokenLabel(300_000))
+        assertEquals("1M", tokenLabel(1_000_000))
+        assertEquals(MaxInputOptions, withCurrentOption(MaxInputOptions, 128_000))
+        assertEquals(MaxInputOptions, withCurrentOption(MaxInputOptions, null))
+        val custom = withCurrentOption(MaxInputOptions, 150_000)
+        assertTrue(150_000L in custom)
+        assertEquals(custom.sorted(), custom)
     }
 }

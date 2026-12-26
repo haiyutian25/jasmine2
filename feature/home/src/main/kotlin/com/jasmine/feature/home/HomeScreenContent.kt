@@ -482,6 +482,12 @@ internal fun HomeScreenContent(
                 mutedColor = mutedColor,
                 onSelectModel = onSelectModel,
                 onSelectEffort = onSelectReasoningEffort,
+                onUpdateContextLength = { profile, tokens ->
+                    onSaveModelProfile(
+                        profile.copy(maxInputTokens = tokens),
+                        profile.id.ifBlank { profile.model }.ifBlank { null },
+                    )
+                },
             )
         }
     }

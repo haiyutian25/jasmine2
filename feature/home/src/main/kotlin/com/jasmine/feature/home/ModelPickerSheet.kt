@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,8 +47,10 @@ internal fun ModelPickerSheetContent(
     mutedColor: Color,
     onSelectModel: (ChatModelProfile) -> Unit,
     onSelectEffort: (String) -> Unit,
+    onUpdateContextLength: (ChatModelProfile, Long) -> Unit = { _, _ -> },
 ) {
     var page by remember { mutableStateOf(0) }
+    var contextMenuKey by remember { mutableStateOf<String?>(null) }
     val models = remember(profiles, config) {
         buildList {
             addAll(profiles)
@@ -124,7 +128,8 @@ internal fun ModelPickerSheetContent(
                             .padding(horizontal = 16.dp, vertical = 18.dp),
                     )
                 } else {
-                    models.forEach { profile ->
+                    models.forEachIndexed { index, profile ->
+                        val rowKey = profile.id.ifBlank { profile.model }.ifBlank { index.toString() }
                         val selected = profile.model == config.model || profile.id == config.model
                         Row(
                             modifier = Modifier
@@ -143,6 +148,46 @@ internal fun ModelPickerSheetContent(
                                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                                 modifier = Modifier.weight(1f),
                             )
+                            // 模型名后的上下文长度标签：单独点击可原地修改最大输入长度
+                            Box {
+                                Text(
+                                    text = profile.maxInputTokens?.let(::tokenLabel) ?: "未设置",
+                                    color = mutedColor,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(boxColor)
+                                        .clickable { contextMenuKey = rowKey }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                )
+                                DropdownMenu(
+                                    expanded = contextMenuKey == rowKey,
+                                    onDismissRequest = { contextMenuKey = null },
+                                ) {
+                                    withCurrentOption(MaxInputOptions, profile.maxInputTokens)
+                                        .forEach { tokens ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = tokenLabel(tokens),
+                                                        fontSize = 15.sp,
+                                                        fontWeight = if (tokens == profile.maxInputTokens) {
+                                                            FontWeight.Medium
+                                                        } else {
+                                                            FontWeight.Normal
+                                                        },
+                                                    )
+                                                },
+                                                onClick = {
+                                                    contextMenuKey = null
+                                                    if (tokens != profile.maxInputTokens) {
+                                                        onUpdateContextLength(profile, tokens)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                }
+                            }
                             if (selected) {
                                 Text(text = "✓", color = accent, fontSize = 20.sp)
                             }

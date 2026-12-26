@@ -54,7 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.jasmine.domain.model.ChatModelProfile
 import java.util.Locale
 
-private val MaxInputOptions = listOf(
+internal val MaxInputOptions = listOf(
     128_000L, 200_000L, 272_000L, 300_000L, 400_000L, 600_000L, 1_000_000L, 2_000_000L,
 )
 private val MaxOutputOptions = listOf(8_000L, 16_000L, 32_000L, 64_000L, 128_000L, 256_000L, 384_000L)
@@ -786,12 +786,12 @@ private fun apiLabel(value: String): String = when (value) {
     else -> value
 }
 
-private fun withCurrentOption(options: List<Long>, current: Long?): List<Long> {
+internal fun withCurrentOption(options: List<Long>, current: Long?): List<Long> {
     if (current == null || current <= 0 || current in options) return options
     return (options + current).distinct().sorted()
 }
 
-private fun tokenLabel(tokens: Long): String = when {
+internal fun tokenLabel(tokens: Long): String = when {
     tokens >= 1_000_000L && tokens % 1_000_000L == 0L -> "${tokens / 1_000_000L}M"
     tokens >= 1_000L && tokens % 1_000L == 0L -> "${tokens / 1_000L}K"
     tokens >= 1_000_000L -> String.format(Locale.US, "%.2f", tokens / 1_000_000.0)
