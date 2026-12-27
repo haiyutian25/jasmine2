@@ -17,8 +17,10 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Jasmine">
+        <!-- 语言切换由 Activity 自行处理：AppCompat 只更新资源并通知配置变更，不重建 Activity，避免低版本黑屏卡顿 -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="locale|layoutDirection"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize">
