@@ -5,6 +5,7 @@ import com.jasmine.core.ui.EffectHandleFailure
 import com.jasmine.core.ui.PendingEffect
 import com.jasmine.core.ui.UiText
 import com.jasmine.domain.model.AppLanguage
+import com.jasmine.domain.model.AppLogFile
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
 import com.jasmine.domain.model.ChatContextUsage
@@ -63,6 +64,10 @@ internal data class HomeUiState(
     val updateInstall: UpdateInstallUi = UpdateInstallUi.Idle,
     /** 自动采集到的崩溃记录，按时间倒序。 */
     val crashReports: List<CrashReport> = emptyList(),
+    /** BqLog 落盘的运行日志文件，按修改时间倒序。 */
+    val appLogFiles: List<AppLogFile> = emptyList(),
+    /** 日志引擎信息（BqLog 版本与恢复能力）。 */
+    val logEngineInfo: String = "",
     val error: AppError? = null,
     val pendingEffects: List<PendingEffect<HomeUiEffect>> = emptyList(),
     val blockedActions: List<PendingEffect<HomeUiEffect>> = emptyList(),
@@ -121,6 +126,10 @@ internal sealed interface HomeUiEvent {
     data class InstallUpdate(val path: String) : HomeUiEvent
     /** 把崩溃记录导出到手机下载目录。 */
     data object ExportCrashLogs : HomeUiEvent
+    /** 刷新运行日志文件列表。 */
+    data object RefreshAppLogs : HomeUiEvent
+    /** 把运行日志解码合并后导出到手机下载目录。 */
+    data object ExportAppLogs : HomeUiEvent
     data object DismissError : HomeUiEvent
     data object RecoverBlockedActions : HomeUiEvent
     data class EffectHandleFailed(val id: Long, val failure: EffectHandleFailure) : HomeUiEvent

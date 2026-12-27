@@ -27,7 +27,7 @@ class CrashLogRepositoryTest {
         File(context.filesDir, "crash_logs").deleteRecursively()
         val error = IllegalStateException("boom", IllegalArgumentException("cause"))
 
-        repository.captureCrash(Thread.currentThread(), error)
+        repository.captureCrash(Thread.currentThread(), error, "snapshot line")
 
         val crashes = repository.listCrashes()
         assertEquals(1, crashes.size)
@@ -35,6 +35,7 @@ class CrashLogRepositoryTest {
         assertEquals(Thread.currentThread().name, crash.threadName)
         assertEquals(IllegalStateException::class.java.name, crash.exceptionType)
         assertEquals("boom", crash.message)
+        assertEquals("snapshot line", crash.logSnapshot)
         assertTrue(crash.stackTrace.contains("IllegalStateException: boom"))
         assertTrue(crash.stackTrace.contains("Caused by"))
         assertTrue(crash.device.contains("Android"))

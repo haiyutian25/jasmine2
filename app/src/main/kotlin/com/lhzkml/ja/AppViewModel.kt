@@ -44,6 +44,7 @@ internal class AppViewModel @Inject constructor(
             return
         }
         savedStateHandle[PENDING_DEEP_LINK] = normalized
+        logger.debug("Accepted deep link: {}", normalized)
         writeState { it.copy(pendingDeepLink = normalized) }
     }
 

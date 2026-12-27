@@ -70,6 +70,21 @@
     <string name="settings_crash_logs_unknown_type">未知异常</string>
     <string name="settings_crash_logs_expand">展开堆栈</string>
     <string name="settings_crash_logs_collapse">收起堆栈</string>
+    <string name="settings_crash_logs_snapshot">最近运行日志快照</string>
+    <string name="settings_crash_logs_snapshot_expand">展开日志快照</string>
+    <string name="settings_crash_logs_snapshot_collapse">收起日志快照</string>
+    <string name="settings_app_logs">运行日志</string>
+    <string name="settings_app_logs_empty">无</string>
+    <string name="settings_app_logs_count">%1$d 个</string>
+    <string name="settings_app_logs_desc">由 BqLog 异步记录 Verbose 到 Fatal 各级别日志，同时写入可读文本和压缩文件；按大小与天数自动清理，导出时解码合并并保存到手机下载目录。</string>
+    <string name="settings_app_logs_engine">日志引擎：%1$s</string>
+    <string name="settings_app_logs_export">一键导出到下载目录</string>
+    <string name="settings_app_logs_permission_denied">需要存储权限才能导出到下载目录</string>
+    <string name="settings_app_logs_empty_state">暂无运行日志</string>
+    <string name="settings_app_logs_empty_hint">记录信息、警告或错误日志后，这里会出现文本和压缩日志文件。</string>
+    <string name="settings_app_logs_kind_text">文本日志</string>
+    <string name="settings_app_logs_kind_compressed">压缩日志</string>
+    <string name="settings_app_logs_meta">%1$s · %2$s</string>
     <string name="settings_nav_liquid_desc">选中项由液体拉伸的凸起标记，更活泼</string>
 
     <!-- 棋盘页 -->

@@ -2,6 +2,7 @@ package com.jasmine.feature.home
 
 import com.jasmine.core.common.AppError
 import com.jasmine.domain.model.AppLanguage
+import com.jasmine.domain.model.AppLogFile
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
 import com.jasmine.domain.model.ChatContextUsage
@@ -56,6 +57,10 @@ internal sealed interface HomeMutation {
     data class UpdateDownloadFailed(val error: AppError) : HomeMutation
     data object UpdateDownloadCancelled : HomeMutation
     data class CrashReportsLoaded(val reports: List<CrashReport>) : HomeMutation
+    data class AppLogsLoaded(
+        val files: List<AppLogFile>,
+        val engineInfo: String,
+    ) : HomeMutation
     data object SettingsOpened : HomeMutation
     data object SettingsDismissed : HomeMutation
     data object ErrorCleared : HomeMutation

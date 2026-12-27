@@ -169,6 +169,8 @@ internal fun HomeScreenContent(
     onCancelUpdateDownload: () -> Unit,
     onInstallUpdate: (String) -> Unit,
     onExportCrashLogs: () -> Unit = {},
+    onExportAppLogs: () -> Unit = {},
+    onRefreshAppLogs: () -> Unit = {},
     onDismissError: () -> Unit,
     onRecoverBlockedActions: () -> Unit,
     onLoadReasoningEffortTable: (String, String, String) -> ChatReasoningEffortTable = {
@@ -519,6 +521,8 @@ internal fun HomeScreenContent(
             onSaveModelProfile = onSaveModelProfile,
             onDeleteModelProfile = onDeleteModelProfile,
             onExportCrashLogs = onExportCrashLogs,
+            onExportAppLogs = onExportAppLogs,
+            onRefreshAppLogs = onRefreshAppLogs,
         )
     }
     }

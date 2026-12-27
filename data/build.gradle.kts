@@ -23,6 +23,7 @@ dependencies {
     implementation(project(":core:datastore"))
     implementation(project(":core:workmanager"))
     implementation(project(":core:logger"))
+    implementation("com.tencent.bqlog:android:2.+")
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.datastore.preferences)

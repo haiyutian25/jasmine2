@@ -37,7 +37,7 @@ class CrashLogRepositoryImpl @Inject constructor(
 ) : CrashLogRepository {
     private val sequence = AtomicLong()
 
-    override fun captureCrash(thread: Thread, throwable: Throwable) {
+    override fun captureCrash(thread: Thread, throwable: Throwable, logSnapshot: String) {
         try {
             val directory = crashDirectory()
             val occurredAt = System.currentTimeMillis()
@@ -49,6 +49,7 @@ class CrashLogRepositoryImpl @Inject constructor(
                 put("stackTrace", throwable.stackTraceToString().take(MAX_STACK_TRACE_CHARS))
                 put("appVersion", appVersionName())
                 put("device", deviceLabel())
+                put("logSnapshot", logSnapshot.take(MAX_LOG_SNAPSHOT_CHARS))
             }
             val file = File(directory, "crash_${occurredAt}_${sequence.incrementAndGet()}.json")
             file.writeText(record.toString(), Charsets.UTF_8)
@@ -114,6 +115,7 @@ class CrashLogRepositoryImpl @Inject constructor(
             stackTrace = json.optString("stackTrace"),
             appVersion = json.optString("appVersion"),
             device = json.optString("device"),
+            logSnapshot = json.optString("logSnapshot"),
         )
     }
 
@@ -141,6 +143,11 @@ class CrashLogRepositoryImpl @Inject constructor(
             appendLine("设备：${report.device}")
             appendLine("堆栈：")
             appendLine(report.stackTrace)
+            if (report.logSnapshot.isNotBlank()) {
+                appendLine()
+                appendLine("最近运行日志快照：")
+                appendLine(report.logSnapshot)
+            }
         }
     }
 
@@ -202,5 +209,6 @@ class CrashLogRepositoryImpl @Inject constructor(
         const val CRASH_DIRECTORY = "crash_logs"
         const val MAX_REPORTS = 50
         const val MAX_STACK_TRACE_CHARS = 64_000
+        const val MAX_LOG_SNAPSHOT_CHARS = 128_000
     }
 }

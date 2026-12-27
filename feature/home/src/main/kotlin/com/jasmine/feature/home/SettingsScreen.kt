@@ -119,6 +119,7 @@ internal enum class SettingsPage {
     UPDATE,
     ABOUT,
     CRASH_LOG,
+    APP_LOGS,
 }
 
 /**
@@ -141,6 +142,8 @@ internal fun SettingsRoute(
     onSaveModelProfile: (ChatModelProfile, String?) -> Unit,
     onDeleteModelProfile: (String) -> Unit,
     onExportCrashLogs: () -> Unit,
+    onExportAppLogs: () -> Unit,
+    onRefreshAppLogs: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
     // 子页面回菜单，菜单退出设置；系统返回键与悬浮按钮走同一条路径。
@@ -178,6 +181,7 @@ internal fun SettingsRoute(
                         onOpenUpdate = { page = SettingsPage.UPDATE },
                         onOpenAbout = { page = SettingsPage.ABOUT },
                         onOpenCrashLog = { page = SettingsPage.CRASH_LOG },
+                        onOpenAppLogs = { page = SettingsPage.APP_LOGS },
                     )
 
                     SettingsPage.LANGUAGE -> LanguagePage(
@@ -219,6 +223,13 @@ internal fun SettingsRoute(
                         reports = state.crashReports,
                         onExport = onExportCrashLogs,
                     )
+
+                    SettingsPage.APP_LOGS -> AppLogPage(
+                        files = state.appLogFiles,
+                        engineInfo = state.logEngineInfo,
+                        onExport = onExportAppLogs,
+                        onRefresh = onRefreshAppLogs,
+                    )
                 }
             }
 
@@ -256,6 +267,7 @@ private fun SettingsMenuPage(
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenCrashLog: () -> Unit,
+    onOpenAppLogs: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -326,6 +338,17 @@ private fun SettingsMenuPage(
                         stringResource(R.string.settings_crash_logs_count, state.crashReports.size)
                     },
                     onClick = onOpenCrashLog,
+                )
+                SettingsGroupDivider()
+                SettingsMenuRow(
+                    icon = LucideR.drawable.lucide_ic_file_text,
+                    title = stringResource(R.string.settings_app_logs),
+                    trailing = if (state.appLogFiles.isEmpty()) {
+                        stringResource(R.string.settings_app_logs_empty)
+                    } else {
+                        stringResource(R.string.settings_app_logs_count, state.appLogFiles.size)
+                    },
+                    onClick = onOpenAppLogs,
                 )
                 SettingsGroupDivider()
                 SettingsMenuRow(

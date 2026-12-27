@@ -13,6 +13,7 @@ package com.jasmine.domain.model
  * @property stackTrace 完整堆栈（含 cause 链）。
  * @property appVersion 崩溃时的应用版本名。
  * @property device 崩溃时的设备与系统信息。
+ * @property logSnapshot 崩溃前最近一段运行日志（BqLog 内存快照），没有时为空。
  */
 data class CrashReport(
     val id: String,
@@ -23,4 +24,5 @@ data class CrashReport(
     val stackTrace: String,
     val appVersion: String,
     val device: String,
+    val logSnapshot: String = "",
 )

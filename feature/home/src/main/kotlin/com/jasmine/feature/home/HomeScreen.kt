@@ -262,6 +262,8 @@ internal fun HomeScreen(
                     onCancelUpdateDownload = { viewModel.onEvent(HomeUiEvent.CancelUpdateDownload) },
                     onInstallUpdate = { path -> viewModel.onEvent(HomeUiEvent.InstallUpdate(path)) },
                     onExportCrashLogs = { viewModel.onEvent(HomeUiEvent.ExportCrashLogs) },
+                    onExportAppLogs = { viewModel.onEvent(HomeUiEvent.ExportAppLogs) },
+                    onRefreshAppLogs = { viewModel.onEvent(HomeUiEvent.RefreshAppLogs) },
                     onDismissError = { viewModel.onEvent(HomeUiEvent.DismissError) },
                     onRecoverBlockedActions = { viewModel.onEvent(HomeUiEvent.RecoverBlockedActions) },
                 )

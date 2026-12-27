@@ -129,6 +129,20 @@ class HomeReducerTest {
         )
         val state = HomeReducer.reduce(HomeUiState(), HomeMutation.CrashReportsLoaded(listOf(report)))
         assertEquals(listOf(report), state.crashReports)
+        val logFiles = listOf(
+            com.jasmine.domain.model.AppLogFile(
+                name = "jasmine_text_20261227_1.log",
+                kind = com.jasmine.domain.model.AppLogKind.TEXT,
+                sizeBytes = 128,
+                modifiedAt = 1_700_000_000_000,
+            ),
+        )
+        val withLogs = HomeReducer.reduce(
+            HomeUiState(),
+            HomeMutation.AppLogsLoaded(logFiles, "BqLog 2.8.5"),
+        )
+        assertEquals(logFiles, withLogs.appLogFiles)
+        assertEquals("BqLog 2.8.5", withLogs.logEngineInfo)
     }
 
     @Test

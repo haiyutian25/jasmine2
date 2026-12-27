@@ -21,6 +21,7 @@ class JasmineApplication : Application(), Configuration.Provider {
     override fun onCreate() {
         super.onCreate()
         installCrashHandler()
+        logger.info("Application created, BqLog engine: {}", logger.engineInfo())
     }
 
     private fun installCrashHandler() {
@@ -28,7 +29,8 @@ class JasmineApplication : Application(), Configuration.Provider {
         if (current is CrashCapturingHandler) return
         Thread.setDefaultUncaughtExceptionHandler(
             CrashCapturingHandler(current) { thread, throwable ->
-                crashLogRepository.captureCrash(thread, throwable)
+                val snapshot = logger.snapshot()
+                crashLogRepository.captureCrash(thread, throwable, snapshot)
                 logger.error("Uncaught exception on thread ${thread.name}", throwable)
                 logger.flush()
             },

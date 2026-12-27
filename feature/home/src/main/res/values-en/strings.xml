@@ -71,6 +71,21 @@
     <string name="settings_crash_logs_unknown_type">Unknown exception</string>
     <string name="settings_crash_logs_expand">Show stack trace</string>
     <string name="settings_crash_logs_collapse">Hide stack trace</string>
+    <string name="settings_crash_logs_snapshot">Recent runtime log snapshot</string>
+    <string name="settings_crash_logs_snapshot_expand">Show log snapshot</string>
+    <string name="settings_crash_logs_snapshot_collapse">Hide log snapshot</string>
+    <string name="settings_app_logs">Runtime logs</string>
+    <string name="settings_app_logs_empty">None</string>
+    <string name="settings_app_logs_count">%1$d</string>
+    <string name="settings_app_logs_desc">BqLog writes Verbose through Fatal logs asynchronously to readable text and compressed files, with automatic size/day cleanup. Exporting decodes and merges them into your Downloads folder.</string>
+    <string name="settings_app_logs_engine">Log engine: %1$s</string>
+    <string name="settings_app_logs_export">Export to Downloads</string>
+    <string name="settings_app_logs_permission_denied">Storage permission is required to export to Downloads</string>
+    <string name="settings_app_logs_empty_state">No runtime logs yet</string>
+    <string name="settings_app_logs_empty_hint">Text and compressed log files will appear here after info, warning or error logs are written.</string>
+    <string name="settings_app_logs_kind_text">Text log</string>
+    <string name="settings_app_logs_kind_compressed">Compressed log</string>
+    <string name="settings_app_logs_meta">%1$s · %2$s</string>
 
     <!-- Board screen -->
     <string name="board_turn_black">Black to move</string>

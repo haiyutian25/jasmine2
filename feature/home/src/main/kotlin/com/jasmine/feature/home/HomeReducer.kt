@@ -144,6 +144,10 @@ internal object HomeReducer {
         )
         HomeMutation.UpdateDownloadCancelled -> state.copy(updateInstall = UpdateInstallUi.Idle)
         is HomeMutation.CrashReportsLoaded -> state.copy(crashReports = mutation.reports)
+        is HomeMutation.AppLogsLoaded -> state.copy(
+            appLogFiles = mutation.files,
+            logEngineInfo = mutation.engineInfo,
+        )
         HomeMutation.SettingsOpened -> state.copy(isSettingsOpen = true)
         HomeMutation.SettingsDismissed -> state.copy(isSettingsOpen = false)
         HomeMutation.ErrorCleared -> state.copy(error = null)

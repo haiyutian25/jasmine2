@@ -109,6 +109,12 @@ class AgentChatRepositoryImpl @Inject constructor(
         message: String,
         config: ChatProviderConfig,
     ): Flow<ChatStreamEvent> = callbackFlow {
+        logger.info(
+            "Start agent stream: conversation={}, protocol={}, model={}",
+            conversationId ?: "new",
+            config.protocol,
+            config.model,
+        )
         val agentRuntime = runtime.getOrElse { error ->
             logger.error("Agent runtime init failed", error)
             trySendBlocking(ChatStreamEvent.Failed("Agent 初始化失败：${error.message ?: error}"))

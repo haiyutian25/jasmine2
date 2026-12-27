@@ -10,7 +10,7 @@ import com.jasmine.domain.model.CrashReport
  */
 interface CrashLogRepository {
     /** 记录一次未捕获异常；任何失败都应静默，绝不能影响系统默认崩溃流程。 */
-    fun captureCrash(thread: Thread, throwable: Throwable)
+    fun captureCrash(thread: Thread, throwable: Throwable, logSnapshot: String = "")
 
     /** 读取全部崩溃记录，按发生时间倒序。 */
     fun listCrashes(): List<CrashReport>

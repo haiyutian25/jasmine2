@@ -22,6 +22,7 @@ import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.NavigationStyle
 import com.jasmine.domain.repository.AgentChatRepository
 import com.jasmine.domain.repository.AppLanguageRepository
+import com.jasmine.domain.repository.AppLogRepository
 import com.jasmine.domain.repository.CrashLogRepository
 import com.jasmine.domain.repository.UiPreferencesRepository
 import com.jasmine.domain.usecase.CheckForUpdateUseCase
@@ -46,6 +47,7 @@ internal class HomeViewModel @Inject constructor(
     private val checkForUpdateUseCase: CheckForUpdateUseCase,
     private val agentChatRepository: AgentChatRepository,
     private val crashLogRepository: CrashLogRepository,
+    private val appLogRepository: AppLogRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val logger: Logger,
 ) : ViewModel() {
@@ -61,6 +63,7 @@ internal class HomeViewModel @Inject constructor(
     private var updateJob: Job? = null
     private var downloadJob: Job? = null
     private var crashExportJob: Job? = null
+    private var logExportJob: Job? = null
     private var conversationLoadJob: Job? = null
     private var chatJob: Job? = null
     private var activeAssistantId: Long? = null
@@ -78,6 +81,7 @@ internal class HomeViewModel @Inject constructor(
         dispatch(HomeMutation.ModelProfilesLoaded(agentChatRepository.listModelProfiles()))
         dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
         dispatch(HomeMutation.CrashReportsLoaded(crashLogRepository.listCrashes()))
+        dispatch(HomeMutation.AppLogsLoaded(appLogRepository.listLogFiles(), appLogRepository.engineInfo()))
         // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
         dispatch(HomeMutation.AppLanguageLoaded(appLanguageRepository.current()))
         viewModelScope.launch {
@@ -123,6 +127,8 @@ internal class HomeViewModel @Inject constructor(
             HomeUiEvent.CancelUpdateDownload -> cancelDownload()
             is HomeUiEvent.InstallUpdate -> installUpdate(event.path)
             HomeUiEvent.ExportCrashLogs -> exportCrashLogs()
+            HomeUiEvent.RefreshAppLogs -> refreshAppLogs()
+            HomeUiEvent.ExportAppLogs -> exportAppLogs()
             HomeUiEvent.DismissError -> dispatch(HomeMutation.ErrorCleared)
             HomeUiEvent.RecoverBlockedActions -> dispatch(HomeMutation.BlockedActionsRecovered)
             is HomeUiEvent.EffectHandleFailed -> logger.warn(
@@ -266,6 +272,7 @@ internal class HomeViewModel @Inject constructor(
         reasoningStartedAt = null
         val conversation = agentChatRepository.createConversation()
         currentConversationId = conversation?.id
+        logger.info("New conversation created: {}", conversation?.id ?: "none")
         dispatch(HomeMutation.ConversationCleared)
         dispatch(HomeMutation.ContextUsageUpdated(null))
         refreshConversations()
@@ -277,6 +284,7 @@ internal class HomeViewModel @Inject constructor(
             cancelGeneration()
         }
         conversationLoadJob?.cancel()
+        logger.info("Open conversation: {}", id)
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
@@ -355,6 +363,7 @@ internal class HomeViewModel @Inject constructor(
     /** 新增/编辑模型服务商（Rust models.json），并同步激活配置。 */
     private fun saveModelProfile(profile: ChatModelProfile, previousId: String?) {
         val profiles = agentChatRepository.saveModelProfile(profile, previousId)
+        logger.info("Model profile saved: {}", profile.id.ifBlank { profile.model })
         dispatch(HomeMutation.ModelProfilesLoaded(profiles))
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
         normalizeActiveReasoningEffort()
@@ -387,6 +396,7 @@ internal class HomeViewModel @Inject constructor(
                 ?: table.options.first().value
         }
         val config = profile.toProviderConfig(normalized)
+        logger.debug("Select model: {} (protocol={})", profile.model, profile.protocol)
         agentChatRepository.saveConfig(config)
         dispatch(HomeMutation.ConfigSaved(config))
         refreshContextAfterModelChange()
@@ -427,6 +437,7 @@ internal class HomeViewModel @Inject constructor(
      * 避免重建期间设置页短暂显示旧选项。
      */
     private fun saveAppLanguage(language: AppLanguage) {
+        logger.info("App language changed to {}", language.languageTag.ifBlank { "system" })
         dispatch(HomeMutation.AppLanguageLoaded(language))
         appLanguageRepository.set(language)
     }
@@ -505,6 +516,34 @@ internal class HomeViewModel @Inject constructor(
 
     private fun installUpdate(path: String) {
         pendingInstall.value = path
+    }
+
+    private fun refreshAppLogs() {
+        dispatch(HomeMutation.AppLogsLoaded(appLogRepository.listLogFiles(), appLogRepository.engineInfo()))
+    }
+
+    /** 先把缓冲日志刷盘，再把全部运行日志解码合并导出到下载目录。 */
+    private fun exportAppLogs() {
+        if (logExportJob?.isActive == true) return
+        logExportJob = viewModelScope.launch {
+            withContext(ioDispatcher) { logger.flush() }
+            when (val result = appLogRepository.exportLogs()) {
+                is AppResult.Success -> {
+                    logger.info("Runtime logs exported: {}", result.data)
+                    refreshAppLogs()
+                    enqueueEffect(
+                        key = "home.appLogs.exported",
+                        effect = HomeUiEffect.ShowMessage(
+                            com.jasmine.core.ui.UiText.RawString("已导出到下载目录：${result.data}"),
+                        ),
+                    )
+                }
+                is AppResult.Failure -> enqueueEffect(
+                    key = "home.appLogs.exportFailed",
+                    effect = HomeUiEffect.ShowMessage(result.error.toHomeUiText()),
+                )
+            }
+        }
     }
 
     /** 把崩溃记录合并导出到手机下载目录，结果用提示条告知文件名或失败原因。 */

@@ -147,6 +147,7 @@ internal fun CrashLogPage(
 @Composable
 private fun CrashReportCard(report: CrashReport) {
     var expanded by remember(report.id) { mutableStateOf(false) }
+    var snapshotExpanded by remember(report.id) { mutableStateOf(false) }
     val time = remember(report.occurredAt) {
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(report.occurredAt))
     }
@@ -215,6 +216,45 @@ private fun CrashReportCard(report: CrashReport) {
                     modifier = Modifier
                         .padding(top = 6.dp)
                         .clickable { expanded = !expanded }
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                )
+            }
+            if (report.logSnapshot.isNotBlank()) {
+                Text(
+                    text = stringResource(R.string.settings_crash_logs_snapshot),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .clickable { snapshotExpanded = !snapshotExpanded },
+                ) {
+                    Text(
+                        text = report.logSnapshot,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        maxLines = if (snapshotExpanded) Int.MAX_VALUE else 8,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+                Text(
+                    text = stringResource(
+                        if (snapshotExpanded) {
+                            R.string.settings_crash_logs_snapshot_collapse
+                        } else {
+                            R.string.settings_crash_logs_snapshot_expand
+                        },
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(top = 6.dp)
+                        .clickable { snapshotExpanded = !snapshotExpanded }
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                 )
             }
