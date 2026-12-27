@@ -85,6 +85,8 @@ class AppLogRepositoryImpl @Inject constructor(
     private fun buildExportContent(files: List<File>): String = buildString {
         appendLine("茉莉 运行日志导出")
         appendLine("生成时间：${formatTime(System.currentTimeMillis())}")
+        appendLine("应用版本：${appVersionName()}")
+        appendLine("设备：${deviceLabel()}")
         appendLine("日志引擎：${engineInfo()}")
         appendLine("文件数量：${files.size}")
         files.forEachIndexed { index, file ->
@@ -164,6 +166,15 @@ class AppLogRepositoryImpl @Inject constructor(
 
     private fun formatTime(timestamp: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(timestamp))
+
+    private fun appVersionName(): String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+    } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+        ""
+    }
+
+    private fun deviceLabel(): String =
+        "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
 
     private companion object {
         const val LOG_DIRECTORY = "bqlog"
