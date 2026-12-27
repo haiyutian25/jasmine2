@@ -175,24 +175,6 @@ internal fun HomeScreenContent(
             _, _, _ -> ChatReasoningEffortTable(provider = "", defaultValue = "", options = emptyList())
     },
 ) {
-    if (state.isSettingsOpen) {
-        SettingsRoute(
-            state = state,
-            onBack = onDismissSettings,
-            onSelectNavigationStyle = onSelectNavigationStyle,
-            onSelectAppTheme = onSelectAppTheme,
-            onSelectAppLanguage = onSelectAppLanguage,
-            onCheckForUpdate = onCheckForUpdate,
-            onDownloadUpdate = onDownloadUpdate,
-            onCancelUpdateDownload = onCancelUpdateDownload,
-            onInstallUpdate = onInstallUpdate,
-            onSaveModelProfile = onSaveModelProfile,
-            onDeleteModelProfile = onDeleteModelProfile,
-            onExportCrashLogs = onExportCrashLogs,
-        )
-        return
-    }
-
     val colorScheme = MaterialTheme.colorScheme
     val background = colorScheme.background
     val boxColor = colorScheme.surfaceContainerHigh
@@ -271,6 +253,7 @@ internal fun HomeScreenContent(
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Box(Modifier.fillMaxSize().background(background)) {
         Column(
             modifier = Modifier
@@ -515,6 +498,24 @@ internal fun HomeScreenContent(
                 fallbackSize = contextFallbackSize,
             )
         }
+    }
+    // 设置页盖在聊天页上方，而不是替换聊天页：返回时动态 UI 不用重新解析与组合。
+    if (state.isSettingsOpen) {
+        SettingsRoute(
+            state = state,
+            onBack = onDismissSettings,
+            onSelectNavigationStyle = onSelectNavigationStyle,
+            onSelectAppTheme = onSelectAppTheme,
+            onSelectAppLanguage = onSelectAppLanguage,
+            onCheckForUpdate = onCheckForUpdate,
+            onDownloadUpdate = onDownloadUpdate,
+            onCancelUpdateDownload = onCancelUpdateDownload,
+            onInstallUpdate = onInstallUpdate,
+            onSaveModelProfile = onSaveModelProfile,
+            onDeleteModelProfile = onDeleteModelProfile,
+            onExportCrashLogs = onExportCrashLogs,
+        )
+    }
     }
 }
 
