@@ -131,6 +131,8 @@ class CrashLogRepositoryImpl @Inject constructor(
     private fun buildExportText(reports: List<CrashReport>): String = buildString {
         appendLine("茉莉 崩溃日志导出")
         appendLine("生成时间：${formatTime(System.currentTimeMillis())}")
+        appendLine("应用版本：${appVersionName()}")
+        appendLine("设备：${deviceLabel()}")
         appendLine("记录数量：${reports.size}")
         reports.forEachIndexed { index, report ->
             appendLine()
