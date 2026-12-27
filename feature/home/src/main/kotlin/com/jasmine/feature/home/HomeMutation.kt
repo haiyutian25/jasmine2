@@ -36,6 +36,8 @@ internal sealed interface HomeMutation {
     data class ChatCompleted(val id: Long) : HomeMutation
     data class ChatCancelled(val id: Long) : HomeMutation
     data object ConversationCleared : HomeMutation
+    /** 先切到聊天页并显示加载中，历史会话内容稍后异步填充。 */
+    data object ConversationLoading : HomeMutation
     data class ConversationsLoaded(val conversations: List<ChatConversationSummary>) : HomeMutation
     data class ConversationOpened(val id: String, val messages: List<ChatMessageUi>) : HomeMutation
     data class ConversationDeleted(val id: String) : HomeMutation

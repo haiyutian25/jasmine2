@@ -46,6 +46,8 @@ internal data class HomeUiState(
     val input: String = "",
     val attachments: List<String> = emptyList(),
     val isSending: Boolean = false,
+    /** 正在从历史记录加载某条会话，界面已切到聊天页并显示加载中。 */
+    val isLoadingConversation: Boolean = false,
     val config: ChatProviderConfig = ChatProviderConfig(),
     /** Rust models.json 中保存的模型服务商列表。 */
     val modelProfiles: List<ChatModelProfile> = emptyList(),

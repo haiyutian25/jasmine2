@@ -265,7 +265,12 @@ internal fun HomeScreenContent(
             if (state.effectRecoveryRequired) {
                 RecoveryBanner(onRecoverBlockedActions)
             }
-            if (state.messages.isEmpty()) {
+            if (state.isLoadingConversation) {
+                ConversationLoadingPlaceholder(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    color = mutedColor,
+                )
+            } else if (state.messages.isEmpty()) {
                 EmptyChat(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     color = fgColor,
@@ -813,6 +818,23 @@ private fun MainActionButton(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ConversationLoadingPlaceholder(modifier: Modifier = Modifier, color: Color) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(24.dp),
+            strokeWidth = 2.dp,
+            color = color,
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(text = "正在加载对话…", color = color, fontSize = 14.sp)
     }
 }
 

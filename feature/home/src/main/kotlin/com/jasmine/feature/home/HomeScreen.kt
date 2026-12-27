@@ -361,7 +361,9 @@ internal fun HomeScreen(
                         viewModel.onEvent(HomeUiEvent.NewConversation)
                     },
                     onOpenConversation = { id ->
-                        closeSidebar()
+                        // 切换历史对话先立即收起侧边栏并进入聊天页，内容由 ViewModel 后台加载。
+                        sidebarOpen = false
+                        coroutineScope.launch { drawerProgress.snapTo(0f) }
                         viewModel.onEvent(HomeUiEvent.OpenConversation(id))
                     },
                     onDeleteConversation = { id ->

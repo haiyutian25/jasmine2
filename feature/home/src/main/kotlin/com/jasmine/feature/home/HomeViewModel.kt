@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jasmine.core.common.AppError
 import com.jasmine.core.common.AppResult
+import com.jasmine.core.common.IoDispatcher
 import com.jasmine.core.logger.Logger
 import com.jasmine.core.ui.EffectKind
 import com.jasmine.core.ui.EnqueueOutcome
@@ -26,6 +27,7 @@ import com.jasmine.domain.repository.UiPreferencesRepository
 import com.jasmine.domain.usecase.CheckForUpdateUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
@@ -43,6 +46,7 @@ internal class HomeViewModel @Inject constructor(
     private val checkForUpdateUseCase: CheckForUpdateUseCase,
     private val agentChatRepository: AgentChatRepository,
     private val crashLogRepository: CrashLogRepository,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val logger: Logger,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
@@ -57,6 +61,7 @@ internal class HomeViewModel @Inject constructor(
     private var updateJob: Job? = null
     private var downloadJob: Job? = null
     private var crashExportJob: Job? = null
+    private var conversationLoadJob: Job? = null
     private var chatJob: Job? = null
     private var activeAssistantId: Long? = null
     private var reasoningMessageId: Long? = null
@@ -130,6 +135,7 @@ internal class HomeViewModel @Inject constructor(
     /** 发送当前输入（含附件标签）：调用 Rust Agent 的流式会话，增量、思考与工具卡片实时写入助手消息。 */
     private fun sendMessage() {
         val state = uiState.value
+        if (state.isLoadingConversation) return
         val text = state.input.trim()
         val attachments = state.attachments
         if ((text.isEmpty() && attachments.isEmpty()) || state.isSending) return
@@ -141,7 +147,7 @@ internal class HomeViewModel @Inject constructor(
     /** 动态 UI 动作发起的下一轮消息：不依赖输入框内容，直接以动作文本发送。 */
     private fun sendPrompt(text: String) {
         val message = text.trim()
-        if (message.isEmpty() || uiState.value.isSending) return
+        if (message.isEmpty() || uiState.value.isSending || uiState.value.isLoadingConversation) return
         startSending(message)
     }
 
@@ -251,6 +257,7 @@ internal class HomeViewModel @Inject constructor(
 
     /** 新对话：停止进行中的生成，由 Rust 立即创建并落盘空会话（对齐 codex thread/start）。 */
     private fun newConversation() {
+        conversationLoadJob?.cancel()
         if (uiState.value.isSending) {
             cancelGeneration()
         }
@@ -264,43 +271,65 @@ internal class HomeViewModel @Inject constructor(
         refreshConversations()
     }
 
-    /** 打开一条历史会话：历史内容由 Rust 会话存储恢复。 */
+    /** 打开一条历史会话：先切到聊天页显示加载中，再在后台恢复消息，避免侧边栏卡住。 */
     private fun openConversation(id: String) {
         if (uiState.value.isSending) {
             cancelGeneration()
         }
-        val conversation = agentChatRepository.getConversation(id) ?: return
-        currentConversationId = conversation.id
+        conversationLoadJob?.cancel()
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
-        dispatch(
-            HomeMutation.ConversationOpened(
-                id = conversation.id,
-                messages = conversation.messages.map { turn ->
-                    ChatMessageUi(
-                        id = messageIds.getAndIncrement(),
-                        role = turn.role,
-                        content = turn.content,
-                        toolCards = turn.toolCalls.map { tool ->
-                            ChatToolCardUi(
-                                title = if (tool.isError) "工具 · ${tool.name}（失败）" else "工具 · ${tool.name}",
-                                detail = tool.output?.takeIf { it.isNotBlank() } ?: tool.arguments,
-                                isRunning = false,
-                                isError = tool.isError,
-                            )
-                        },
-                    )
-                },
-            ),
-        )
-        dispatch(HomeMutation.ContextUsageUpdated(agentChatRepository.getContextUsage(conversation.id)))
+        currentConversationId = id
+        dispatch(HomeMutation.ConversationLoading)
+        conversationLoadJob = viewModelScope.launch {
+            val (conversation, usage) = withContext(ioDispatcher) {
+                val loaded = agentChatRepository.getConversation(id)
+                loaded to loaded?.let { agentChatRepository.getContextUsage(id) }
+            }
+            if (currentConversationId != id) return@launch
+            if (conversation == null) {
+                currentConversationId = null
+                dispatch(HomeMutation.ConversationCleared)
+                enqueueEffect(
+                    key = "home.conversation.loadFailed",
+                    effect = HomeUiEffect.ShowMessage(
+                        com.jasmine.core.ui.UiText.RawString("打开对话失败"),
+                    ),
+                )
+                return@launch
+            }
+            dispatch(
+                HomeMutation.ConversationOpened(
+                    id = conversation.id,
+                    messages = conversation.messages.map { turn ->
+                        ChatMessageUi(
+                            id = messageIds.getAndIncrement(),
+                            role = turn.role,
+                            content = turn.content,
+                            toolCards = turn.toolCalls.map { tool ->
+                                ChatToolCardUi(
+                                    title = if (tool.isError) "工具 · ${tool.name}（失败）" else "工具 · ${tool.name}",
+                                    detail = tool.output?.takeIf { it.isNotBlank() } ?: tool.arguments,
+                                    isRunning = false,
+                                    isError = tool.isError,
+                                )
+                            },
+                        )
+                    },
+                ),
+            )
+            dispatch(HomeMutation.ContextUsageUpdated(usage))
+        }
     }
 
     private fun deleteConversation(id: String) {
         val wasCurrent = currentConversationId == id
-        if (wasCurrent && uiState.value.isSending) {
-            cancelGeneration()
+        if (wasCurrent) {
+            conversationLoadJob?.cancel()
+            if (uiState.value.isSending) {
+                cancelGeneration()
+            }
         }
         agentChatRepository.deleteConversation(id)
         refreshConversations()

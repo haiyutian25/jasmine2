@@ -130,4 +130,25 @@ class HomeReducerTest {
         val state = HomeReducer.reduce(HomeUiState(), HomeMutation.CrashReportsLoaded(listOf(report)))
         assertEquals(listOf(report), state.crashReports)
     }
+
+    @Test
+    fun conversationLoadingClearsContentUntilOpened() {
+        var state = HomeReducer.reduce(
+            HomeUiState(input = "草稿", messages = listOf(ChatMessageUi(id = 1, role = ChatRole.USER, content = "旧"))),
+            HomeMutation.ConversationLoading,
+        )
+        assertTrue(state.messages.isEmpty())
+        assertTrue(state.isLoadingConversation)
+        assertEquals("", state.input)
+
+        state = HomeReducer.reduce(
+            state,
+            HomeMutation.ConversationOpened(
+                id = "conv_1",
+                messages = listOf(ChatMessageUi(id = 2, role = ChatRole.USER, content = "新")),
+            ),
+        )
+        assertFalse(state.isLoadingConversation)
+        assertEquals(1, state.messages.size)
+    }
 }

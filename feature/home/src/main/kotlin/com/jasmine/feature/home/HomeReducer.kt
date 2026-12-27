@@ -88,15 +88,25 @@ internal object HomeReducer {
             input = "",
             attachments = emptyList(),
             isSending = false,
+            isLoadingConversation = false,
+            contextUsage = null,
+            error = null,
+        )
+        HomeMutation.ConversationLoading -> state.copy(
+            messages = emptyList(),
+            input = "",
+            attachments = emptyList(),
+            isSending = false,
+            isLoadingConversation = true,
             contextUsage = null,
             error = null,
         )
         is HomeMutation.ConversationsLoaded -> state.copy(conversations = mutation.conversations)
         is HomeMutation.ConversationOpened -> state.copy(
             messages = mutation.messages,
-            input = "",
             attachments = emptyList(),
             isSending = false,
+            isLoadingConversation = false,
             contextUsage = null,
             error = null,
         )
