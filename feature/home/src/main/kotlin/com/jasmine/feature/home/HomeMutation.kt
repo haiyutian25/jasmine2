@@ -13,6 +13,8 @@ import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.CrashReport
 import com.jasmine.domain.model.NavigationStyle
 
+internal enum class SendSource { COMPOSER, COMPONENT_ACTION }
+
 internal sealed interface HomeMutation {
     data class ConfigLoaded(val config: ChatProviderConfig) : HomeMutation
     data class ConfigSaved(val config: ChatProviderConfig) : HomeMutation
@@ -21,13 +23,18 @@ internal sealed interface HomeMutation {
     data class ChatInputChanged(val text: String) : HomeMutation
     data class ChatAttachmentAdded(val name: String) : HomeMutation
     data class ChatAttachmentRemoved(val index: Int) : HomeMutation
-    data class ChatSendStarted(val userId: Long, val assistantId: Long, val text: String) : HomeMutation
+    data class ChatSendStarted(
+        val userId: Long,
+        val assistantId: Long,
+        val text: String,
+        val source: SendSource = SendSource.COMPOSER,
+    ) : HomeMutation
     data class ChatDeltaReceived(val id: Long, val kind: ChatDeltaKind, val text: String) : HomeMutation
     data class ChatReasoningFinished(val id: Long, val seconds: Int) : HomeMutation
-    data class ChatToolStarted(val id: Long, val name: String, val arguments: String) : HomeMutation
+    data class ChatToolStarted(val id: Long, val callId: String, val name: String, val arguments: String) : HomeMutation
     data class ChatToolFinished(
         val id: Long,
-        val name: String,
+        val callId: String,
         val output: String,
         val truncated: Boolean,
         val isError: Boolean,

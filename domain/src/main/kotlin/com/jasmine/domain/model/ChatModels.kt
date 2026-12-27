@@ -8,6 +8,7 @@ enum class ChatDeltaKind { TEXT, REASONING }
 
 /** 历史会话中一次工具调用及结果的展示记录。 */
 data class ChatToolRecord(
+    val callId: String,
     val name: String,
     val arguments: String,
     val output: String? = null,
@@ -68,8 +69,9 @@ data class ChatReasoningEffortTable(
 /** Agent 流式对话事件。 */
 sealed interface ChatStreamEvent {
     data class Delta(val kind: ChatDeltaKind, val text: String) : ChatStreamEvent
-    data class ToolCall(val name: String, val arguments: String) : ChatStreamEvent
+    data class ToolCall(val callId: String, val name: String, val arguments: String) : ChatStreamEvent
     data class ToolResult(
+        val callId: String,
         val name: String,
         val output: String,
         val truncated: Boolean,

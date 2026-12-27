@@ -4,6 +4,7 @@
 uniffi::setup_scaffolding!();
 
 use agent_core::Artifact;
+use agent_core::tool::UI_REFERENCE;
 use agent_history::{Conversation, ConversationStore};
 use agent_models::{
     LocalCustomModelStore, LocalCustomModels, SaveCustomModelRequest,
@@ -11,15 +12,14 @@ use agent_models::{
 };
 use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
 use agent_runtime::{
-    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
-    check_session_ready, run_session_with_history_persisting, verify_artifact,
+    BASE_INSTRUCTIONS, HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener,
+    ToolRegistry, check_session_ready, run_session_with_history_persisting, verify_artifact,
 };
 use agent_transport::{HttpClient, HttpConfig};
 use agent_usage::{
-    ContextUsageSnapshot, UsageByCategory, UsageCache, UsageUpdate, build_turn_usage_snapshot,
-    compute_usage_by_category, create_incremental_usage_by_category_cache,
-    measure_incremental_usage_by_category, runtime_messages_to_history_items,
-    to_context_usage_snapshot, tool_specs_to_values,
+    ContextUsageSnapshot, UsageByCategory, UsageCache, UsageUpdate, compute_usage_by_category,
+    create_incremental_usage_by_category_cache, measure_incremental_usage_by_category,
+    runtime_messages_to_history_items, to_context_usage_snapshot, tool_specs_to_values,
 };
 use std::collections::BTreeSet;
 use std::fmt;
@@ -80,8 +80,9 @@ pub struct AssemblyPreview {
     pub has_model: bool,
     pub model_protocols: Vec<String>,
     pub model_credential: Option<String>,
-    pub loop_max_iterations: u32,
-    pub loop_termination: String,
+    pub max_model_calls: u32,
+    pub max_tool_rounds: u32,
+    pub require_final_answer: bool,
 }
 
 /// 历史消息角色。
@@ -205,6 +206,17 @@ pub enum FfiDeltaKind {
     Reasoning,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLoopMetrics {
+    pub model_call: u32,
+    pub model_ms: u64,
+    pub prompt_tokens: Option<u64>,
+    pub tool_calls: u32,
+    pub tool_wait_ms: u64,
+    pub tools_enabled: bool,
+    pub success: bool,
+}
+
 /// 一轮对话的观测指标，会话结束时回调一次。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiTurnMetrics {
@@ -219,6 +231,9 @@ pub struct FfiTurnMetrics {
     pub has_usage: bool,
     pub retries: u32,
     pub model_calls: u32,
+    pub tool_rounds: u32,
+    pub tool_wait_ms: u64,
+    pub rounds: Vec<FfiLoopMetrics>,
     pub tool_calls: u32,
     pub success: bool,
 }
@@ -264,8 +279,15 @@ pub struct FfiTurnUsageSnapshot {
 #[uniffi::export(foreign)]
 pub trait FfiSessionListener: Send + Sync {
     fn on_delta(&self, kind: FfiDeltaKind, text: String);
-    fn on_tool_call(&self, name: String, arguments: String);
-    fn on_tool_result(&self, name: String, output: String, truncated: bool, is_error: bool);
+    fn on_tool_call(&self, call_id: String, name: String, arguments: String);
+    fn on_tool_result(
+        &self,
+        call_id: String,
+        name: String,
+        output: String,
+        truncated: bool,
+        is_error: bool,
+    );
     fn on_error(&self, code: String, message: String);
     fn on_finished(&self);
     fn on_turn_metrics(&self, metrics: FfiTurnMetrics);
@@ -289,14 +311,32 @@ impl SessionListener for FfiListenerAdapter {
             .on_delta(FfiDeltaKind::Reasoning, text.to_string());
     }
 
-    fn on_tool_call(&self, name: &str, arguments: &str) {
+    fn on_tool_call(&self, call_id: &str, name: &str, arguments: &str) {
+        if name == UI_REFERENCE {
+            return;
+        }
         self.listener
-            .on_tool_call(name.to_string(), arguments.to_string());
+            .on_tool_call(call_id.to_string(), name.to_string(), arguments.to_string());
     }
 
-    fn on_tool_result(&self, name: &str, output: &str, truncated: bool, is_error: bool) {
-        self.listener
-            .on_tool_result(name.to_string(), output.to_string(), truncated, is_error);
+    fn on_tool_result(
+        &self,
+        call_id: &str,
+        name: &str,
+        output: &str,
+        truncated: bool,
+        is_error: bool,
+    ) {
+        if name == UI_REFERENCE {
+            return;
+        }
+        self.listener.on_tool_result(
+            call_id.to_string(),
+            name.to_string(),
+            output.to_string(),
+            truncated,
+            is_error,
+        );
     }
 
     fn on_retry(&self, attempt: u32, delay_ms: u64, layer: &str) {
@@ -305,6 +345,7 @@ impl SessionListener for FfiListenerAdapter {
 }
 
 struct FfiObserver {
+    rounds: Mutex<Vec<FfiLoopMetrics>>,
     listener: Arc<dyn FfiSessionListener>,
 }
 
@@ -321,7 +362,23 @@ impl TurnObserver for FfiObserver {
     ) {
     }
 
+    fn on_loop_metrics(&self, metrics: &agent_protocol::LoopMetrics) {
+        self.rounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(FfiLoopMetrics {
+                model_call: metrics.model_call,
+                model_ms: metrics.model_ms,
+                prompt_tokens: metrics.prompt_tokens,
+                tool_calls: metrics.tool_calls,
+                tool_wait_ms: metrics.tool_wait_ms,
+                tools_enabled: metrics.tools_enabled,
+                success: metrics.success,
+            });
+    }
+
     fn on_turn_metrics(&self, metrics: &TurnMetrics) {
+        let rounds = std::mem::take(&mut *self.rounds.lock().unwrap_or_else(|e| e.into_inner()));
         self.listener.on_turn_metrics(FfiTurnMetrics {
             turn_id: metrics.turn_id,
             latency_ms: metrics.latency_ms,
@@ -334,16 +391,19 @@ impl TurnObserver for FfiObserver {
             has_usage: metrics.has_usage,
             retries: metrics.retries,
             model_calls: metrics.model_calls,
+            tool_rounds: metrics.tool_rounds,
+            tool_wait_ms: metrics.tool_wait_ms,
+            rounds,
             tool_calls: metrics.tool_calls,
             success: metrics.success,
         });
     }
 }
 
-/// 增量写回会话文件：每次上下文追加消息后立即保存非 system 消息（对齐 codex rollout 逐项落盘）。
+/// 按回合代次提交快照，不把系统提示词写入历史。
 struct FfiHistorySink {
     store: Arc<ConversationStore>,
-    conversation_id: String,
+    turn: agent_history::Turn,
     save_error: Mutex<Option<String>>,
 }
 
@@ -358,15 +418,14 @@ impl FfiHistorySink {
 
 impl HistorySink for FfiHistorySink {
     fn on_messages(&self, messages: &[agent_protocol::Message]) {
-        let persisted: Vec<agent_protocol::Message> = messages
-            .iter()
-            .filter(|message| message.role != agent_protocol::Role::System)
-            .cloned()
-            .collect();
+        let persisted = match messages.split_first() {
+            Some((first, rest)) if first.role == agent_protocol::Role::System => rest,
+            _ => messages,
+        };
         if persisted.is_empty() {
             return;
         }
-        if let Err(error) = self.store.save_messages(&self.conversation_id, persisted) {
+        if let Err(error) = self.store.save_turn_snapshot(&self.turn, persisted) {
             let mut slot = self
                 .save_error
                 .lock()
@@ -450,12 +509,15 @@ impl AgentRuntime {
 
     /// 删除一个历史会话（同时清除该会话的上下文用量缓存）。
     pub fn delete_conversation(&self, id: String) -> bool {
+        // 与回合收尾保持同一锁顺序（usage_cache → store）。回合收尾需要在
+        // 写入历史后更新缓存，删除则在注销历史后清缓存。反向获取会在两者
+        // 并发时形成死锁，也可能让删除后的迟到回调重新写入缓存。
+        let mut cache = self
+            .usage_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let removed = self.store.delete(&id);
-        {
-            let mut cache = self
-                .usage_cache
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+        if removed {
             cache.clear(Some(&id));
         }
         removed
@@ -733,31 +795,44 @@ impl AgentRuntime {
         let Some(conversation) = self.store.load(&conversation_id) else {
             return Ok(None);
         };
-        let history = runtime_messages_to_history_items(&conversation.messages);
-        let tools = tool_specs_to_values(&self.artifact.tools);
-        let request_model = model_id
-            .as_deref()
-            .map(|value| strip_custom_local_model_prefix(value.trim()).to_string());
-        let snapshot = build_turn_usage_snapshot(
-            &self.artifact.prompt,
-            &tools,
-            &history,
-            Some(context_used),
-            None,
-            request_model.as_deref(),
-        );
-        let Some(snapshot) = snapshot else {
+        if context_used < 0 {
             return Ok(None);
-        };
-        let context_size = request_model
+        }
+        let model_id = model_id
             .as_deref()
-            .and_then(|id| self.custom_models.find_model(id).ok().flatten())
-            .and_then(|model| agent_models::resolve_session_context_budget(None, &model));
+            .map(|value| strip_custom_local_model_prefix(value.trim()).to_string())
+            .filter(|id| !id.is_empty());
+        let model_config = model_id
+            .as_deref()
+            .and_then(|id| self.custom_models.find_model(id).ok().flatten());
+        let context_size = model_config
+            .as_ref()
+            .and_then(|model| agent_models::resolve_session_context_budget(None, model));
+        // 优先使用当次实际请求的分类。旧历史缺少用量事实时才按当前模型能力估算。
+        let category = conversation
+            .context_usage
+            .last()
+            .filter(|fact| fact.context_tokens == context_used)
+            .map(|fact| fact.usage_by_category)
+            .unwrap_or_else(|| {
+                let config = RuntimeConfig {
+                    model_config,
+                    ..Default::default()
+                };
+                let tools = tool_specs_to_values(config.available_tools(&self.artifact));
+                let history = runtime_messages_to_history_items(&conversation.messages);
+                compute_usage_by_category(
+                    &config.base_instructions(&self.artifact),
+                    &tools,
+                    &history,
+                    context_used,
+                )
+            });
         Ok(Some(FfiTurnUsageSnapshot {
-            context_tokens: snapshot.context_tokens,
+            context_tokens: context_used,
             context_size,
-            model_id: snapshot.model_id,
-            usage_by_category: usage_by_category_to_ffi(snapshot.usage_by_category),
+            model_id,
+            usage_by_category: usage_by_category_to_ffi(category),
             updated_at_ms: agent_protocol::now_millis(),
         }))
     }
@@ -771,7 +846,7 @@ impl AgentRuntime {
     ///
     /// `conversation_id` 为已有会话时从其历史继续；为已预分配的草稿会话时视作新会话；
     /// 其余不存在的 ID 返回 `E_CONVERSATION_NOT_FOUND`（对齐 codex `thread/resume`）。
-    /// 为空时由 Rust 预分配草稿会话（对齐 `thread/start`）。消息在上下文每次追加后
+    /// 为空时由 Rust 预分配草稿会话（对齐 `thread/start`）。消息按完整提交点
     /// 增量写回存储，草稿会话在第一条消息写入时才落盘。
     pub fn start_session(
         &self,
@@ -824,31 +899,6 @@ impl AgentRuntime {
                 detail: error.message,
             }
         })?;
-        let (conversation_id, history) = match request.conversation_id {
-            Some(id) if !id.trim().is_empty() => {
-                let id = id.trim().to_string();
-                if !agent_history::validate_id(&id) {
-                    return Err(AgentFfiError::Session {
-                        code: "E_INVALID_CONVERSATION".to_string(),
-                        detail: format!("非法的会话 ID：{id}"),
-                    });
-                }
-                match self.store.load(&id) {
-                    Some(conversation) => (id, conversation.messages),
-                    None if self.store.is_pending(&id) => (id, Vec::new()),
-                    None => {
-                        return Err(AgentFfiError::Session {
-                            code: "E_CONVERSATION_NOT_FOUND".to_string(),
-                            detail: format!("会话不存在：{id}"),
-                        });
-                    }
-                }
-            }
-            _ => {
-                let conversation = self.store.reserve();
-                (conversation.id, Vec::new())
-            }
-        };
         let provider = HttpProvider::shared(
             runtime_config.protocol.as_deref(),
             &runtime_config.base_url,
@@ -869,6 +919,27 @@ impl AgentRuntime {
             detail: error.to_string(),
         })?;
 
+        let conversation_id = match request.conversation_id {
+            Some(id) if !id.trim().is_empty() => {
+                let id = id.trim().to_string();
+                if !agent_history::validate_id(&id) {
+                    return Err(AgentFfiError::Session {
+                        code: "E_INVALID_CONVERSATION".to_string(),
+                        detail: format!("非法的会话 ID：{id}"),
+                    });
+                }
+                id
+            }
+            _ => self.store.new_conversation_id(),
+        };
+        let (turn, history) =
+            self.store
+                .begin_turn(&conversation_id)
+                .ok_or_else(|| AgentFfiError::Session {
+                    code: "E_CONVERSATION_NOT_FOUND".to_string(),
+                    detail: format!("会话不存在：{conversation_id}"),
+                })?;
+
         let artifact = Arc::clone(&self.artifact);
         let registry = Arc::clone(&self.registry);
         let store = Arc::clone(&self.store);
@@ -885,18 +956,12 @@ impl AgentRuntime {
                 listener: Arc::clone(&listener),
             };
             let observer = FfiObserver {
+                rounds: Mutex::default(),
                 listener: Arc::clone(&listener),
             };
-            let tool_values = tool_specs_to_values(&artifact.tools);
-            let mut incremental_cache = create_incremental_usage_by_category_cache(
-                conversation_id.clone(),
-                None,
-                &artifact.prompt,
-                &tool_values,
-            );
             let sink = FfiHistorySink {
                 store: Arc::clone(&store),
-                conversation_id: conversation_id.clone(),
+                turn,
                 save_error: Mutex::new(None),
             };
             let outcome = run_session_with_history_persisting(
@@ -904,7 +969,7 @@ impl AgentRuntime {
                 &registry,
                 &provider,
                 &runtime_config,
-                &history,
+                history,
                 &prompt,
                 &adapter,
                 Some(&observer),
@@ -914,7 +979,15 @@ impl AgentRuntime {
             let mut context_snapshot = None;
             if let Some(latest) = outcome.latest_usage {
                 let used = latest.prompt_tokens as i64;
-                let history_items = runtime_messages_to_history_items(&outcome.messages);
+                let input = &outcome.messages[..outcome.usage_message_count];
+                let tools = &artifact.runtime.tools[..outcome.usage_tool_count];
+                let mut incremental_cache = create_incremental_usage_by_category_cache(
+                    conversation_id.clone(),
+                    None,
+                    &input[0].content[..outcome.usage_system_bytes],
+                    &tool_specs_to_values(tools),
+                );
+                let history_items = runtime_messages_to_history_items(input);
                 let category = measure_incremental_usage_by_category(
                     &mut incremental_cache,
                     &history_items,
@@ -933,16 +1006,6 @@ impl AgentRuntime {
                     usage_by_category: Some(category),
                     ..Default::default()
                 };
-                let entry = {
-                    let mut cache = usage_cache
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner());
-                    // 对齐扩展 syncContextWindowInQueue / doApplySessionModel：新回合先清除旧 contextSize 再写入本次预算。
-                    cache.invalidate_context_size(&conversation_id, now);
-                    cache.update(&conversation_id, &update, now)
-                };
-                context_snapshot = to_context_usage_snapshot(&conversation_id, &entry)
-                    .map(context_snapshot_to_ffi);
                 let sequence = CONTEXT_USAGE_FACT_SEQUENCE.fetch_add(1, Ordering::SeqCst);
                 let fact = agent_history::ContextUsageFact {
                     id: format!("context-usage-{now}-{sequence}"),
@@ -951,7 +1014,17 @@ impl AgentRuntime {
                     context_tokens: used,
                     usage_by_category: category,
                 };
-                let _ = store.append_context_usage(&conversation_id, fact);
+                // 删除先从 store 注销代次，再清缓存。持有缓存锁期间验证代次，
+                // 可避免已经删除的回合通过迟到的 usage 回调重新建立快照。
+                let mut cache = usage_cache
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if store.append_turn_usage(&sink.turn, fact).is_ok() {
+                    cache.invalidate_context_size(&conversation_id, now);
+                    let entry = cache.update(&conversation_id, &update, now);
+                    context_snapshot = to_context_usage_snapshot(&conversation_id, &entry)
+                        .map(context_snapshot_to_ffi);
+                }
             }
             if let Some(snapshot) = &context_snapshot {
                 listener.on_context_usage(snapshot.clone());
@@ -1006,7 +1079,30 @@ fn local_custom_models_to_ffi(response: LocalCustomModels) -> FfiLocalCustomMode
     }
 }
 
-fn conversation_to_ffi(conversation: Conversation) -> FfiConversation {
+fn conversation_to_ffi(mut conversation: Conversation) -> FfiConversation {
+    // 模型的语法查询在协议历史中保留。聊天记录和流式回调都只展示业务工具。
+    let mut internal = BTreeSet::new();
+    conversation
+        .messages
+        .retain_mut(|message| match message.role {
+            agent_protocol::Role::System => false,
+            agent_protocol::Role::User => true,
+            agent_protocol::Role::Assistant => {
+                internal.clear();
+                message.tool_calls.retain(|call| {
+                    if call.name == UI_REFERENCE {
+                        internal.insert(call.id.clone());
+                        return false;
+                    }
+                    true
+                });
+                !message.content.is_empty() || !message.tool_calls.is_empty()
+            }
+            agent_protocol::Role::Tool => !message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| internal.contains(id)),
+        });
     FfiConversation {
         id: conversation.id,
         title: conversation.title,
@@ -1014,7 +1110,6 @@ fn conversation_to_ffi(conversation: Conversation) -> FfiConversation {
         messages: conversation
             .messages
             .into_iter()
-            .filter(|message| message.role != agent_protocol::Role::System)
             .map(message_to_ffi)
             .collect(),
     }
@@ -1064,14 +1159,12 @@ impl AgentRuntime {
             detail: message,
         })?;
 
-        for tool in &artifact.tools {
-            if registry.handler(&tool.name).is_none() {
-                return Err(AgentFfiError::Init {
-                    code: "E_TOOL_NOT_FOUND".to_string(),
-                    detail: format!("产物声明工具 {}，但运行期注册表中没有对应处理器", tool.name),
-                });
-            }
-        }
+        registry
+            .validate_tools(&artifact.runtime.tools)
+            .map_err(|error| AgentFfiError::Init {
+                code: error.code,
+                detail: error.message,
+            })?;
 
         // 回环稳定性：内嵌产物字节必须等于解析后按同一规范化规则再序列化的字节。
         if artifact.canonical_bytes() != bytes {
@@ -1122,6 +1215,8 @@ fn explicit_registry() -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     #[cfg(feature = "tool-echo")]
     registry.register_module("tool-echo", tool_echo::tool_handlers());
+    #[cfg(feature = "ui-openui")]
+    registry.register_module("ui-openui", vec![Arc::new(agent_core::tool::UiReference)]);
     registry
 }
 
@@ -1140,7 +1235,8 @@ fn verify_registry_consistency(generated: &[&str], explicit: &[String]) -> Resul
 }
 
 fn build_preview(artifact: &Artifact) -> AssemblyPreview {
-    let prompt_char_count = artifact.prompt.chars().count() as u32;
+    let instructions = RuntimeConfig::default().base_instructions(artifact);
+    let prompt_char_count = instructions.chars().count() as u32;
     AssemblyPreview {
         fingerprint: artifact.fingerprint.clone(),
         format_version: artifact.format_version,
@@ -1153,8 +1249,9 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
                 version: module.version.clone(),
             })
             .collect(),
-        prompt: artifact.prompt.clone(),
+        prompt: instructions.to_string(),
         tools: artifact
+            .runtime
             .tools
             .iter()
             .map(|tool| ToolInfo {
@@ -1163,21 +1260,24 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
                 parameters_json: tool.parameters.canonical_string(),
             })
             .collect(),
-        permissions: artifact.permissions.clone(),
-        token_estimate: prompt_char_count.div_ceil(4),
+        permissions: artifact.runtime.permissions.clone(),
+        token_estimate: agent_runtime::estimate_tokens(&instructions) as u32,
         prompt_char_count,
-        has_model: artifact.model_decl.is_some(),
+        has_model: artifact.runtime.model_decl.is_some(),
         model_protocols: artifact
+            .runtime
             .model_decl
             .as_ref()
             .map(|model| model.protocols.clone())
             .unwrap_or_default(),
         model_credential: artifact
+            .runtime
             .model_decl
             .as_ref()
             .map(|model| model.credential.clone()),
-        loop_max_iterations: artifact.loop_decl.max_iterations,
-        loop_termination: artifact.loop_decl.termination.clone(),
+        max_model_calls: artifact.runtime.loop_decl.max_model_calls,
+        max_tool_rounds: artifact.runtime.loop_decl.max_tool_rounds,
+        require_final_answer: artifact.runtime.loop_decl.require_final_answer,
     }
 }
 
@@ -1214,7 +1314,7 @@ mod tests {
     fn tampered_artifact_is_rejected() {
         // 篡改提示词但未更新指纹 → 初始化必须拒绝服务。
         let text = std::str::from_utf8(EMBEDDED_ARTIFACT).unwrap().to_string();
-        let tampered = text.replacen("Android 上的 Agent", "被篡改 Agent", 1);
+        let tampered = text.replacen("## 循环协议", "被篡改协议", 1);
         assert_ne!(tampered, text);
         let error = AgentRuntime::from_bytes(tampered.as_bytes(), temp_storage("tamper"))
             .err()
@@ -1260,7 +1360,7 @@ mod tests {
             &registry.registered_module_ids(),
         )
         .expect("默认构建下生成注册表与显式注册必须一致");
-        // 默认组合只含 tool-echo，产物工具全部有处理器。
+        // 回显与内置语法查询均需绑定处理器。
         let artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
         assert!(
             artifact
@@ -1281,28 +1381,26 @@ mod tests {
                 .any(|module| module.id == "model-chat")
         );
         assert!(
-            artifact.model_decl.is_some(),
+            artifact.runtime.model_decl.is_some(),
             "默认组合包含 Model 模块以提供对话能力"
         );
-        for tool in &artifact.tools {
+        for tool in &artifact.runtime.tools {
             assert!(registry.handler(&tool.name).is_some());
         }
     }
 
     #[test]
-    fn preview_contains_all_sections_and_model_missing_reports_structured_error() {
+    fn preview_uses_base_instructions_and_missing_model_reports_structured_error() {
         let runtime =
             AgentRuntime::new(temp_storage("preview").to_string_lossy().to_string()).unwrap();
         let preview = runtime.preview();
-        assert!(preview.prompt.contains("Android 上的 Agent"));
-        assert!(preview.prompt.contains("## 可用工具"));
-        assert!(preview.prompt.contains("### echo"));
+        assert_eq!(preview.prompt, BASE_INSTRUCTIONS);
+        assert!(!preview.prompt.contains("openui-lang"));
         assert_eq!(preview.modules.len(), 4);
-        assert!(
-            preview.prompt.contains("openui-lang"),
-            "默认组合包含动态 UI 模块时，其提示词必须编入最终系统提示词"
-        );
-        assert_eq!(preview.tools.len(), 1);
+        assert_eq!((preview.max_model_calls, preview.max_tool_rounds), (9, 8));
+        assert!(preview.require_final_answer);
+        assert_eq!(preview.tools.len(), 2);
+        assert_eq!(preview.tools[1].name, UI_REFERENCE);
         assert!(preview.permissions.is_empty());
         assert!(preview.has_model);
         assert_eq!(
@@ -1317,7 +1415,7 @@ mod tests {
 
         // 不含 Model 模块的组合必须返回结构化错误，不静默失败。
         let mut no_model_artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
-        no_model_artifact.model_decl = None;
+        no_model_artifact.runtime.model_decl = None;
         let no_model_artifact = no_model_artifact.finalize();
         let no_model_runtime = AgentRuntime::from_bytes(
             &no_model_artifact.canonical_bytes(),
@@ -1349,9 +1447,10 @@ mod tests {
 
     impl FfiSessionListener for NoopListener {
         fn on_delta(&self, _kind: FfiDeltaKind, _text: String) {}
-        fn on_tool_call(&self, _name: String, _arguments: String) {}
+        fn on_tool_call(&self, _call_id: String, _name: String, _arguments: String) {}
         fn on_tool_result(
             &self,
+            _call_id: String,
             _name: String,
             _output: String,
             _truncated: bool,
@@ -1369,8 +1468,9 @@ mod tests {
     #[allow(dead_code)]
     enum SessionEvent {
         Delta(FfiDeltaKind, String),
-        ToolCall(String, String),
+        ToolCall(String, String, String),
         ToolResult {
+            call_id: String,
             name: String,
             output: String,
             truncated: bool,
@@ -1392,12 +1492,22 @@ mod tests {
             let _ = self.sender.send(SessionEvent::Delta(kind, text));
         }
 
-        fn on_tool_call(&self, name: String, arguments: String) {
-            let _ = self.sender.send(SessionEvent::ToolCall(name, arguments));
+        fn on_tool_call(&self, call_id: String, name: String, arguments: String) {
+            let _ = self
+                .sender
+                .send(SessionEvent::ToolCall(call_id, name, arguments));
         }
 
-        fn on_tool_result(&self, name: String, output: String, truncated: bool, is_error: bool) {
+        fn on_tool_result(
+            &self,
+            call_id: String,
+            name: String,
+            output: String,
+            truncated: bool,
+            is_error: bool,
+        ) {
             let _ = self.sender.send(SessionEvent::ToolResult {
+                call_id,
                 name,
                 output,
                 truncated,
@@ -1713,8 +1823,15 @@ mod tests {
     /// FFI 冒烟：用本地假模型服务跑通会话启动 → 流式输出 → 工具调用 → 隔离结果 → 最终回答。
     #[test]
     fn session_streams_tool_call_and_final_answer_end_to_end() {
-        use agent_core::artifact::{LoopDeclaration, ModelDeclaration, ModuleRef};
-        use agent_core::{Artifact, FORMAT_VERSION};
+        check_tool_session(false);
+    }
+
+    #[test]
+    fn component_lookup_is_internal_in_both_live_and_restored_chat() {
+        check_tool_session(true);
+    }
+
+    fn check_tool_session(include_lookup: bool) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::Mutex;
@@ -1739,7 +1856,16 @@ mod tests {
                     "data: [DONE]\n\n"
                 ),
             ];
-            for body in responses {
+            for (i, body) in responses.into_iter().enumerate() {
+                let mut body = body.to_string();
+                if include_lookup && i == 0 {
+                    let lookup = serde_json::json!({
+                        "choices": [{"delta": {"tool_calls": [{"index":1,"id":"doc_1","type":"function",
+                            "function":{"name":UI_REFERENCE,"arguments":"{}"}}]}}]
+                    });
+                    let finish = body.find("data: {\"choices\":[{\"delta\":{}").unwrap();
+                    body.insert_str(finish, &format!("data: {lookup}\n\n"));
+                }
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut buffer = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -1784,51 +1910,18 @@ mod tests {
             }
         });
 
-        let tool_spec = tool_echo::tool_handlers()[0].spec().clone();
-        let artifact = Artifact {
-            format_version: FORMAT_VERSION,
-            assembler_version: "0.1.0".to_string(),
-            modules: vec![
-                ModuleRef {
-                    id: "loop-react".to_string(),
-                    version: "0.1.0".to_string(),
-                },
-                ModuleRef {
-                    id: "tool-echo".to_string(),
-                    version: "0.1.0".to_string(),
-                },
-                ModuleRef {
-                    id: "model-chat".to_string(),
-                    version: "0.1.0".to_string(),
-                },
-            ],
-            loop_decl: LoopDeclaration {
-                max_iterations: 4,
-                termination: "无工具调用时结束".to_string(),
-            },
-            model_decl: Some(ModelDeclaration {
-                protocols: vec![
-                    "openai".to_string(),
-                    "anthropic".to_string(),
-                    "gemini".to_string(),
-                ],
-                credential: "api_key".to_string(),
-                supports_function_calling: true,
-                supports_streaming: true,
-            }),
-            prompt: "系统提示词".to_string(),
-            tools: vec![tool_spec],
-            permissions: Vec::new(),
-            fingerprint: String::new(),
-        }
-        .finalize();
+        let mut artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
+        artifact.runtime.loop_decl.max_tool_rounds = 1;
+        artifact.runtime.loop_decl.max_model_calls = 2;
+        let artifact = artifact.finalize();
 
         let runtime =
             AgentRuntime::from_bytes(&artifact.canonical_bytes(), temp_storage("e2e")).unwrap();
+        let conversation_id = runtime.store.new_conversation_id();
         runtime
             .store
             .save_messages(
-                "conv_test",
+                &conversation_id,
                 vec![
                     agent_protocol::Message::user("之前的问题"),
                     agent_protocol::Message::assistant("之前的回答"),
@@ -1841,7 +1934,7 @@ mod tests {
         });
         let request = SessionRequest {
             prompt: "调用 echo 工具".to_string(),
-            conversation_id: Some("conv_test".to_string()),
+            conversation_id: Some(conversation_id.clone()),
             protocol: Some("openai".to_string()),
             api: None,
             base_url: format!("http://127.0.0.1:{port}"),
@@ -1850,7 +1943,7 @@ mod tests {
             reasoning_effort: None,
         };
         let handle: Arc<SessionHandle> = runtime.start_session(request, session_listener).unwrap();
-        assert_eq!(handle.conversation_id(), "conv_test");
+        assert_eq!(handle.conversation_id(), conversation_id);
 
         let mut events = Vec::new();
         loop {
@@ -1883,16 +1976,17 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|event| matches!(event, SessionEvent::ToolCall(name, args) if name == "echo" && args.contains("hello tool")))
+                .any(|event| matches!(event, SessionEvent::ToolCall(id, name, args) if id == "call_1" && name == "echo" && args.contains("hello tool")))
         );
         assert!(events.iter().any(|event| matches!(
             event,
             SessionEvent::ToolResult {
+                call_id,
                 name,
                 output,
                 truncated,
                 is_error,
-            } if name == "echo" && output == "hello tool" && !truncated && !is_error
+            } if call_id == "call_1" && name == "echo" && output == "hello tool" && !truncated && !is_error
         )));
         assert!(
             !events
@@ -1909,7 +2003,17 @@ mod tests {
             .expect("会话结束必须上报轮次指标");
         assert!(metrics.success);
         assert_eq!(metrics.model_calls, 2);
-        assert_eq!(metrics.tool_calls, 1);
+        assert_eq!(metrics.tool_rounds, 1);
+        assert_eq!(metrics.rounds.len(), 2);
+        assert!(metrics.rounds[0].tools_enabled);
+        assert!(!metrics.rounds[1].tools_enabled);
+        assert_eq!(metrics.rounds[1].prompt_tokens, Some(10));
+        assert_eq!(metrics.tool_calls, if include_lookup { 2 } else { 1 });
+        assert!(!events.iter().any(|event| match event {
+            SessionEvent::ToolCall(_, name, _) | SessionEvent::ToolResult { name, .. } =>
+                name == UI_REFERENCE,
+            _ => false,
+        }));
         assert_eq!(metrics.retries, 0);
         assert!(metrics.has_usage, "应读取最终 usage 分片");
         assert_eq!(metrics.prompt_tokens, 10);
@@ -1919,6 +2023,19 @@ mod tests {
         // 第二次请求体必须携带隔离标注后的工具结果（runtime 统一施加）。
         let captured = requests.lock().unwrap();
         assert_eq!(captured.len(), 2);
+        let first: serde_json::Value = serde_json::from_str(&captured[0]).unwrap();
+        let last: serde_json::Value = serde_json::from_str(&captured[1]).unwrap();
+        assert_eq!(first["messages"][0]["content"], BASE_INSTRUCTIONS);
+        assert_eq!(first["tools"][0]["function"]["name"], "echo");
+        assert!(first["tools"][0]["function"]["parameters"]["properties"]["text"].is_object());
+        assert!(!captured[0].contains("parallel_safe"));
+        assert!(last.get("tools").is_none() && last.get("tool_choice").is_none());
+        assert_eq!(first["tools"][1]["function"]["name"], UI_REFERENCE);
+        assert_eq!(
+            captured[1].matches("## Dynamic UI (openui-lang)").count(),
+            usize::from(include_lookup)
+        );
+        assert_eq!(captured[1].contains("doc_1"), include_lookup);
         assert!(
             captured[0].contains("之前的问题") && captured[0].contains("之前的回答"),
             "结构化历史必须作为独立消息进入首次请求：{}",
@@ -1937,9 +2054,30 @@ mod tests {
         // Rust 侧会话存储：列表、读取与完整消息（含工具调用与结果）应落盘。
         let summaries = runtime.list_conversations();
         assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].id, "conv_test");
+        assert_eq!(summaries[0].id, conversation_id);
         assert_eq!(summaries[0].title, "之前的问题");
-        let stored = runtime.get_conversation("conv_test".to_string()).unwrap();
+        let stored = runtime.get_conversation(conversation_id.clone()).unwrap();
+        assert!(
+            stored
+                .messages
+                .iter()
+                .all(|m| m.tool_call_id.as_deref() != Some("doc_1")
+                    && m.tool_calls.iter().all(|call| call.name != UI_REFERENCE))
+        );
+        let protocol_history = runtime.store.load(&conversation_id).unwrap();
+        assert!(
+            protocol_history
+                .messages
+                .iter()
+                .all(|m| !m.content.contains("## Dynamic UI"))
+        );
+        assert_eq!(
+            protocol_history
+                .messages
+                .iter()
+                .any(|m| m.tool_call_id.as_deref() == Some("doc_1")),
+            include_lookup
+        );
         assert!(
             stored.messages.iter().any(|message| message.role == FfiRole::User && message.content == "调用 echo 工具"),
             "本轮用户消息必须持久化：{:?}",
@@ -1975,14 +2113,14 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 SessionEvent::ContextUsage(snapshot)
-                    if snapshot.conversation_id == "conv_test" && snapshot.last_tokens == 10
+                    if snapshot.conversation_id == conversation_id && snapshot.last_tokens == 10
             )),
             "会话结束应推送上下文用量快照：{events:?}"
         );
         let snapshot = runtime
-            .get_context_usage("conv_test".to_string())
+            .get_context_usage(conversation_id.clone())
             .expect("会话结束后应存在上下文用量缓存");
-        assert_eq!(snapshot.conversation_id, "conv_test");
+        assert_eq!(snapshot.conversation_id, conversation_id);
         assert_eq!(snapshot.last_tokens, 10);
         let category = snapshot.usage_by_category.expect("应包含 usageByCategory");
         assert_eq!(category.version, 1);
@@ -1995,20 +2133,20 @@ mod tests {
             10
         );
         let persisted = runtime
-            .get_persisted_context_usage("conv_test".to_string())
+            .get_persisted_context_usage(conversation_id.clone())
             .expect("应持久化 context-usage 事实");
         assert_eq!(persisted.context_tokens, 10);
         assert_eq!(persisted.usage_by_category, category);
         let turn = runtime
-            .conversation_turn_usage("conv_test".to_string(), 10, Some("demo".to_string()))
+            .conversation_turn_usage(conversation_id.clone(), 10, Some("demo".to_string()))
             .unwrap()
             .expect("可基于会话历史构建 turn 用量快照");
         assert_eq!(turn.context_tokens, 10);
         assert_eq!(turn.usage_by_category, category);
-        runtime.clear_context_usage("conv_test".to_string());
-        assert!(runtime.get_context_usage("conv_test".to_string()).is_none());
+        runtime.clear_context_usage(conversation_id.clone());
+        assert!(runtime.get_context_usage(conversation_id.clone()).is_none());
 
-        assert!(runtime.delete_conversation("conv_test".to_string()));
+        assert!(runtime.delete_conversation(conversation_id.clone()));
         assert!(runtime.list_conversations().is_empty());
     }
 
@@ -2076,6 +2214,18 @@ mod tests {
                 }
                 buffer.extend_from_slice(&chunk[..count]);
             }
+            let request_body: serde_json::Value =
+                serde_json::from_slice(&buffer[header_end..]).unwrap();
+            let instructions = request_body["instructions"].as_str().unwrap();
+            assert_eq!(instructions, BASE_INSTRUCTIONS);
+            assert!(
+                request_body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["name"] == UI_REFERENCE)
+            );
+            assert!(!instructions.contains("## 循环协议"));
             let path = headers
                 .lines()
                 .next()

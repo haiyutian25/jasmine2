@@ -12,6 +12,12 @@ pub const ECHO_TOOL_NAME: &str = "echo";
 
 fn echo_spec() -> ToolSpec {
     ToolSpec {
+        execution: agent_core::ToolPolicy {
+            parallel_safe: true,
+            has_side_effects: false,
+            idempotent: true,
+            requires_confirmation: false,
+        },
         name: ECHO_TOOL_NAME.to_string(),
         description: "返回给定文本的原文内容。".to_string(),
         parameters: Json::obj([

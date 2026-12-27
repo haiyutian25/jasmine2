@@ -25,6 +25,9 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -83,6 +86,7 @@ class AgentChatRepositoryImpl @Inject constructor(
             Result.failure(error)
         }
     private val activeHandle = AtomicReference<SessionHandle?>(null)
+    private val sessionStart = Mutex()
 
     override fun loadConfig(): ChatProviderConfig = ChatProviderConfig(
         protocol = prefs.getString(KEY_PROTOCOL, "openai").orEmpty().ifBlank { "openai" },
@@ -131,16 +135,26 @@ class AgentChatRepositoryImpl @Inject constructor(
                 )
             }
 
-            override fun onToolCall(name: String, arguments: String) {
-                trySendBlocking(ChatStreamEvent.ToolCall(name, arguments))
+            override fun onToolCall(callId: String, name: String, arguments: String) {
+                trySendBlocking(ChatStreamEvent.ToolCall(callId, name, arguments))
             }
 
-            override fun onToolResult(name: String, output: String, truncated: Boolean, isError: Boolean) {
-                trySendBlocking(ChatStreamEvent.ToolResult(name, output.take(500), truncated, isError))
+            override fun onToolResult(
+                callId: String,
+                name: String,
+                output: String,
+                truncated: Boolean,
+                isError: Boolean,
+            ) {
+                trySendBlocking(
+                    ChatStreamEvent.ToolResult(callId, name, output.take(500), truncated || output.length > 500, isError),
+                )
             }
 
             override fun onError(code: String, message: String) {
                 trySendBlocking(ChatStreamEvent.Failed("$code：$message"))
+                // Rust 仍会通知 onFinished 释放资源，失败已经是本轮唯一的业务终态。
+                close()
             }
 
             override fun onFinished() {
@@ -161,7 +175,8 @@ class AgentChatRepositoryImpl @Inject constructor(
                         "cacheWritePromptTokens=${metrics.cacheWritePromptTokens} " +
                         "reasoningTokens=${metrics.reasoningTokens} hasUsage=${metrics.hasUsage} " +
                         "retries=${metrics.retries} modelCalls=${metrics.modelCalls} " +
-                        "toolCalls=${metrics.toolCalls}",
+                        "toolCalls=${metrics.toolCalls} toolRounds=${metrics.toolRounds} " +
+                        "toolWaitMs=${metrics.toolWaitMs} rounds=${metrics.rounds}",
                 )
             }
 
@@ -171,9 +186,12 @@ class AgentChatRepositoryImpl @Inject constructor(
                 )
             }
         }
+        // 先发布会话 ID，再启动可能立即回调的原生任务。
+        val id = conversationId?.trim()?.takeIf { it.isNotEmpty() } ?: agentRuntime.createConversation().id
+        trySendBlocking(ChatStreamEvent.ConversationStarted(id))
         val request = SessionRequest(
             prompt = message,
-            conversationId = conversationId?.trim()?.ifBlank { null },
+            conversationId = id,
             protocol = config.protocol.trim().ifBlank { null },
             api = config.api.trim().ifBlank { null },
             baseUrl = config.baseUrl.trim(),
@@ -182,7 +200,12 @@ class AgentChatRepositoryImpl @Inject constructor(
             reasoningEffort = config.reasoningEffort.trim().ifBlank { null },
         )
         val handle = try {
-            agentRuntime.startSession(request, listener)
+            // 上一次协程可能已被取消，但同步的 startSession 仍在执行。
+            // 串行分配代次，防止旧启动覆盖较新的句柄。
+            sessionStart.withLock {
+                ensureActive()
+                agentRuntime.startSession(request, listener).also { activeHandle.set(it) }
+            }
         } catch (error: AgentFfiException) {
             trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
             close()
@@ -195,8 +218,6 @@ class AgentChatRepositoryImpl @Inject constructor(
             close()
             return@callbackFlow
         }
-        activeHandle.set(handle)
-        trySendBlocking(ChatStreamEvent.ConversationStarted(handle.conversationId()))
         awaitClose {
             attempt { handle.cancel() }
             activeHandle.compareAndSet(handle, null)
@@ -525,21 +546,23 @@ class AgentChatRepositoryImpl @Inject constructor(
      * 合并回同一助手消息的工具卡片中（与进行中会话的展示一致，对齐 codex 历史回放）。
      */
     private fun List<FfiMessage>.toDisplayTurns(): List<ChatTurn> {
-        val outputsByCallId = mutableMapOf<String, String>()
-        for (message in this) {
-            if (message.role == FfiRole.TOOL) {
-                message.toolCallId?.let { callId -> outputsByCallId[callId] = message.content }
-            }
-        }
         val turns = mutableListOf<ChatTurn>()
-        for (message in this) {
+        for ((index, message) in withIndex()) {
             when (message.role) {
                 FfiRole.USER -> turns += ChatTurn(ChatRole.USER, message.content)
                 FfiRole.ASSISTANT -> {
+                    // ID 只在一个工具组内唯一。下一轮模型可能再次使用相同的 ID。
+                    val outputsByCallId = mutableMapOf<String, String>()
+                    var next = index + 1
+                    while (next < size && this[next].role == FfiRole.TOOL) {
+                        val result = this[next++]
+                        result.toolCallId?.let { outputsByCallId[it] = result.content }
+                    }
                     val toolCalls = message.toolCalls.map { call ->
                         val rawOutput = outputsByCallId[call.id]
                         val output = rawOutput?.let(::stripToolIsolation)
                         ChatToolRecord(
+                            callId = call.id,
                             name = call.name,
                             arguments = call.arguments,
                             output = output,

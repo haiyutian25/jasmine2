@@ -9,14 +9,17 @@ pub mod manifest;
 pub mod schema;
 pub mod tool;
 
-pub use artifact::{Artifact, FORMAT_VERSION, LoopDeclaration, ModelDeclaration, ModuleRef};
+pub use artifact::{
+    Artifact, FORMAT_VERSION, LoopDeclaration, ModelDeclaration, ModuleRef, PromptPack,
+    RuntimeContract,
+};
 pub use cancel::CancelToken;
 pub use capability::{capability_allows, permissions_allow};
 pub use error::{AssemblyError, ErrorCode};
 pub use json::{Json, JsonError};
 pub use manifest::{
     Dependency, LoopConfig, Manifest, ModelConfig, ModuleKind, PromptFragment, PromptSection,
-    ToolSpec,
+    ToolPolicy, ToolSpec,
 };
 pub use schema::{validate_instance, validate_schema};
 pub use tool::{ToolCall, ToolContext, ToolError, ToolHandler, ToolOutput};

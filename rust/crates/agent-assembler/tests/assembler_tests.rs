@@ -27,8 +27,12 @@ section = "protocol"
 text = "## 循环协议 按步骤执行。"
 
 [loop]
-max_iterations = 4
-termination = "无工具调用时结束"
+max_model_calls = 4
+max_tool_rounds = 3
+require_final_answer = true
+max_tool_output_tokens = 2000
+tool_timeout_ms = 60000
+max_parallel_tools = 4
 "###
         ),
         cargo_toml: Some(cargo(id, version)),
@@ -179,34 +183,28 @@ fn default_combination_assembles_with_expected_sections_and_permissions() {
             .collect::<Vec<_>>(),
         vec!["loop-react", "model-chat", "tool-file"]
     );
-    assert_eq!(artifact.permissions, vec!["fs.sandbox.read".to_string()]);
-    assert!(artifact.model_decl.is_some());
-    assert_eq!(artifact.loop_decl.max_iterations, 4);
-
-    // 段落固定顺序：Identity → Protocol → Tools → Policy。
-    let identity_position = artifact.prompt.find("Android 上的 Agent").unwrap();
-    let protocol_position = artifact.prompt.find("## 循环协议").unwrap();
-    let tools_position = artifact.prompt.find("## 可用工具").unwrap();
-    let policy_position = artifact.prompt.find("只读访问沙箱").unwrap();
-    assert!(identity_position < protocol_position);
-    assert!(protocol_position < tools_position);
-    assert!(tools_position < policy_position);
     assert_eq!(
-        artifact
-            .tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["read_file"]
+        artifact.runtime.permissions,
+        vec!["fs.sandbox.read".to_string()]
     );
-    assert!(artifact.prompt.contains("### read_file"));
+    assert!(artifact.runtime.model_decl.is_some());
+    assert_eq!(artifact.runtime.loop_decl.max_model_calls, 4);
+
+    let pack = &artifact.prompt_pack;
+    assert!(pack.instructions.contains("## 循环协议"));
+    assert!(pack.instructions.contains("只读访问沙箱"));
+    assert!(!pack.instructions.contains("受控网络访问"));
+    assert!(!pack.instructions.contains("## 可用工具"));
+    assert!(pack.open_ui.is_none());
+    let tools = &artifact.runtime.tools;
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "read_file");
     assert!(
-        artifact
-            .prompt
-            .contains(r#"{"additionalProperties":false,"properties":{"path":{"type":"string"}},"required":["path"],"type":"object"}"#)
+        !pack
+            .instructions
+            .contains(&tools[0].parameters.canonical_string())
     );
-    assert!(!artifact.prompt.contains("http_get"));
-    assert!(!artifact.prompt.contains("受控网络访问"));
+    assert!(!tools[0].execution.can_parallelize());
 
     // 规范化、指纹复算与回环稳定性。
     assert!(artifact.verify_fingerprint().is_ok());
@@ -254,8 +252,11 @@ fn tool_modules_can_be_selected_with_closure_and_model() {
             .collect::<Vec<_>>(),
         vec!["loop-react", "model-chat", "tool-http"]
     );
-    assert!(artifact.model_decl.is_some());
-    assert_eq!(artifact.permissions, vec!["net.domain:*".to_string()]);
+    assert!(artifact.runtime.model_decl.is_some());
+    assert_eq!(
+        artifact.runtime.permissions,
+        vec!["net.domain:*".to_string()]
+    );
 }
 
 #[test]
@@ -550,6 +551,22 @@ fn feature_not_enabled_version_mismatch_conflict_and_tool_name_conflict() {
 }
 
 #[test]
+fn tools_cannot_impersonate_the_internal_ui_reference() {
+    let mut modules = default_modules();
+    modules[1] = tool_module(
+        "tool-file",
+        "0.1.0",
+        agent_core::tool::UI_REFERENCE,
+        &[],
+        &[],
+        &[],
+        "普通工具",
+    );
+    let errors = assemble_err(&default_input(modules, default_preset()));
+    assert!(codes(&errors).contains(&"ETOOLNAME_CONFLICT"));
+}
+
+#[test]
 fn dependency_cycle_reports_path() {
     let modules = vec![
         loop_module("loop-react", "0.1.0"),
@@ -682,6 +699,7 @@ fn topological_order_is_kahn_lexicographic() {
     // 工具列表按模块拓扑序排列。
     assert_eq!(
         artifact
+            .runtime
             .tools
             .iter()
             .map(|tool| tool.name.as_str())

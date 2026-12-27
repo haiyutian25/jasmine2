@@ -1,5 +1,5 @@
 //! 构建脚本：扫描全部模块与默认 preset，调用纯函数装配器生成产物，
-//! 写出内嵌产物字节、运行期注册表（仅 Tool 类、按启用 features 过滤）与 Android 权限声明片段。
+//! 写出内嵌产物字节、运行期注册表（含只读 UI 语法查询，按启用 features 过滤）与 Android 权限声明片段。
 
 use agent_assembler::permission_map::{
     parse_permission_map, render_permission_manifest, resolve_android_permissions,
@@ -80,7 +80,7 @@ fn main() {
     let artifact_bytes = artifact.canonical_bytes();
     fs::write(out_dir.join("agent-artifact.json"), &artifact_bytes).expect("写出装配产物失败");
 
-    // 运行期注册表：仅 Tool 类模块，按启用 features 过滤。
+    // 运行期注册表：按启用 features 注册工具模块和 UI 语法查询。
     let mut tool_module_ids: Vec<String> = Vec::new();
     for module in &modules {
         if !enabled_features.contains(&module.dir_name) {
@@ -89,7 +89,7 @@ fn main() {
         let Ok(manifest) = agent_core::manifest::parse_manifest(&module.manifest_toml) else {
             continue;
         };
-        if manifest.kind == agent_core::manifest::ModuleKind::Tool {
+        if manifest.kind == agent_core::manifest::ModuleKind::Tool || manifest.id == "ui-openui" {
             tool_module_ids.push(manifest.id);
         }
     }
@@ -114,8 +114,9 @@ fn main() {
     });
     let permission_map = parse_permission_map(&permission_map_text)
         .unwrap_or_else(|error| panic!("解析权限映射表失败：{error}"));
-    let android_permissions = resolve_android_permissions(&artifact.permissions, &permission_map)
-        .unwrap_or_else(|error| panic!("{error}"));
+    let android_permissions =
+        resolve_android_permissions(&artifact.runtime.permissions, &permission_map)
+            .unwrap_or_else(|error| panic!("{error}"));
     let permission_manifest = render_permission_manifest(&android_permissions);
     fs::write(
         out_dir.join("android-permissions.xml"),
@@ -137,8 +138,8 @@ fn main() {
         "cargo:warning=agent 装配完成：指纹 {}，模块 {}，工具 {}，权限 {}",
         artifact.fingerprint,
         artifact.modules.len(),
-        artifact.tools.len(),
-        artifact.permissions.len()
+        artifact.runtime.tools.len(),
+        artifact.runtime.permissions.len()
     );
 }
 

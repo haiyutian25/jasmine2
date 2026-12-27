@@ -1,10 +1,12 @@
 package com.jasmine.data.di
 
+import android.os.Build
 import com.jasmine.data.remote.GitHubReleaseEndpoints
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import java.time.Clock
 import javax.inject.Singleton
 
 /**
@@ -17,5 +19,9 @@ import javax.inject.Singleton
 object UpdateEndpointsModule {
     @Provides
     @Singleton
-    fun provideGitHubReleaseEndpoints(): GitHubReleaseEndpoints = GitHubReleaseEndpoints()
+    fun provideGitHubReleaseEndpoints(): GitHubReleaseEndpoints =
+        GitHubReleaseEndpoints(supportedAbis = Build.SUPPORTED_ABIS.toList())
+
+    @Provides
+    fun provideClock(): Clock = Clock.systemUTC()
 }

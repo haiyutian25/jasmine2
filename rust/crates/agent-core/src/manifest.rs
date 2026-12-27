@@ -53,6 +53,33 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub parameters: Json,
+    pub execution: ToolPolicy,
+}
+
+/// 省略调度字段的工具按有副作用、不可重试、串行处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolPolicy {
+    pub parallel_safe: bool,
+    pub has_side_effects: bool,
+    pub idempotent: bool,
+    pub requires_confirmation: bool,
+}
+
+impl Default for ToolPolicy {
+    fn default() -> Self {
+        Self {
+            parallel_safe: false,
+            has_side_effects: true,
+            idempotent: false,
+            requires_confirmation: false,
+        }
+    }
+}
+
+impl ToolPolicy {
+    pub fn can_parallelize(self) -> bool {
+        self.parallel_safe && !self.has_side_effects && self.idempotent
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,8 +90,28 @@ pub struct Dependency {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopConfig {
-    pub max_iterations: u32,
-    pub termination: String,
+    pub max_model_calls: u32,
+    pub max_tool_rounds: u32,
+    pub require_final_answer: bool,
+    pub max_tool_output_tokens: u32,
+    pub tool_timeout_ms: u32,
+    pub max_parallel_tools: u32,
+}
+
+impl LoopConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_model_calls == 0
+            || self.max_tool_output_tokens == 0
+            || self.tool_timeout_ms == 0
+            || self.max_parallel_tools == 0
+        {
+            return Err("模型调用次数、工具输出上限、超时和并行度必须大于零".into());
+        }
+        if self.max_tool_rounds > self.max_model_calls - u32::from(self.require_final_answer) {
+            return Err("工具轮次超过可用模型调用次数，要求最终回答时须预留一次调用".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +339,16 @@ fn read_tools(table: &Table, kind: Option<ModuleKind>, errors: &mut Vec<String>)
                 continue;
             };
             for key in entry.keys() {
-                if !matches!(key.as_str(), "name" | "description" | "parameters") {
+                if !matches!(
+                    key.as_str(),
+                    "name"
+                        | "description"
+                        | "parameters"
+                        | "parallel_safe"
+                        | "has_side_effects"
+                        | "idempotent"
+                        | "requires_confirmation"
+                ) {
                     errors.push(format!("tools[{index}] 未知字段：{key}"));
                 }
             }
@@ -360,7 +416,26 @@ fn read_tools(table: &Table, kind: Option<ModuleKind>, errors: &mut Vec<String>)
             if let (Some(name), Some(description), Some(parameters)) =
                 (name, description, parameters)
             {
+                let mut flag = |key: &str, fallback: bool| match entry.get(key) {
+                    None => fallback,
+                    Some(toml::Value::Boolean(value)) => *value,
+                    Some(_) => {
+                        errors.push(format!("tools[{index}].{key} 必须是布尔值"));
+                        fallback
+                    }
+                };
+                let defaults = ToolPolicy::default();
+                let execution = ToolPolicy {
+                    parallel_safe: flag("parallel_safe", defaults.parallel_safe),
+                    has_side_effects: flag("has_side_effects", defaults.has_side_effects),
+                    idempotent: flag("idempotent", defaults.idempotent),
+                    requires_confirmation: flag(
+                        "requires_confirmation",
+                        defaults.requires_confirmation,
+                    ),
+                };
                 tools.push(ToolSpec {
+                    execution,
                     name,
                     description,
                     parameters,
@@ -458,53 +533,49 @@ fn read_loop_config(
         return None;
     };
     for key in entry.keys() {
-        if key != "max_iterations" && key != "termination" {
+        if !matches!(
+            key.as_str(),
+            "max_model_calls"
+                | "max_tool_rounds"
+                | "require_final_answer"
+                | "max_tool_output_tokens"
+                | "tool_timeout_ms"
+                | "max_parallel_tools"
+        ) {
             errors.push(format!("loop 存在未知字段：{key}"));
         }
     }
-    let max_iterations = match entry.get("max_iterations") {
-        Some(toml::Value::Integer(number)) if *number > 0 && *number <= u32::MAX as i64 => {
-            Some(*number as u32)
-        }
-        Some(toml::Value::Integer(_)) => {
-            errors.push("loop.max_iterations 必须是正整数".to_string());
-            None
-        }
-        Some(toml::Value::Float(_)) => {
-            errors.push("loop.max_iterations 必须是整数，不允许浮点".to_string());
-            None
-        }
-        None => {
-            errors.push("loop 缺少 max_iterations".to_string());
-            None
-        }
-        Some(_) => {
-            errors.push("loop.max_iterations 必须是整数".to_string());
-            None
-        }
+    let before = errors.len();
+    let mut number = |key: &str| {
+        entry
+            .get(key)
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or_else(|| {
+                errors.push(format!("loop.{key} 必须是非负整数"));
+                0
+            })
     };
-    let termination = match entry.get("termination") {
-        Some(toml::Value::String(text)) if !text.trim().is_empty() => Some(text.clone()),
-        Some(toml::Value::String(_)) => {
-            errors.push("loop.termination 不能为空".to_string());
-            None
-        }
-        None => {
-            errors.push("loop 缺少 termination".to_string());
-            None
-        }
-        Some(_) => {
-            errors.push("loop.termination 必须是字符串".to_string());
-            None
-        }
+    let config = LoopConfig {
+        max_model_calls: number("max_model_calls"),
+        max_tool_rounds: number("max_tool_rounds"),
+        max_tool_output_tokens: number("max_tool_output_tokens"),
+        tool_timeout_ms: number("tool_timeout_ms"),
+        max_parallel_tools: number("max_parallel_tools"),
+        require_final_answer: entry
+            .get("require_final_answer")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or_else(|| {
+                errors.push("loop.require_final_answer 必须是布尔值".into());
+                false
+            }),
     };
-    match (max_iterations, termination) {
-        (Some(max_iterations), Some(termination)) => Some(LoopConfig {
-            max_iterations,
-            termination,
-        }),
-        _ => None,
+    if errors.len() == before {
+        if let Err(error) = config.validate() {
+            errors.push(error);
+        }
     }
+    Some(config)
 }
 
 fn read_model_config(
@@ -791,6 +862,31 @@ description = "预留"
     }
 
     #[test]
+    fn rejects_unsafe_or_malformed_loop_policies() {
+        let valid = include_str!("../../loops/loop-react/module.toml");
+        for (key, replacement) in [
+            ("max_model_calls = 9", "max_model_calls = 8"),
+            ("max_tool_rounds = 8", "max_tool_rounds = -1"),
+            ("tool_timeout_ms = 60000", "tool_timeout_ms = 0"),
+            ("max_parallel_tools = 4", "max_parallel_tools = 0"),
+            (
+                "max_tool_output_tokens = 2000",
+                "max_tool_output_tokens = 0",
+            ),
+            ("require_final_answer = true", "require_final_answer = 1"),
+        ] {
+            assert!(
+                parse_manifest(&valid.replace(key, replacement)).is_err(),
+                "{key}"
+            );
+        }
+        let tool = include_str!("../../tools/tool-echo/module.toml");
+        assert!(
+            parse_manifest(&tool.replace("parallel_safe = true", "parallel_safe = 1")).is_err()
+        );
+    }
+
+    #[test]
     fn parses_loop_and_model_manifests() {
         let loop_manifest = parse_manifest(
             r#"
@@ -804,12 +900,16 @@ section = "protocol"
 text = "ReAct"
 
 [loop]
-max_iterations = 4
-termination = "无工具调用时结束"
+max_model_calls = 4
+max_tool_rounds = 3
+require_final_answer = true
+max_tool_output_tokens = 2000
+tool_timeout_ms = 60000
+max_parallel_tools = 4
 "#,
         )
         .unwrap();
-        assert_eq!(loop_manifest.loop_config.unwrap().max_iterations, 4);
+        assert_eq!(loop_manifest.loop_config.unwrap().max_model_calls, 4);
 
         let model_manifest = parse_manifest(
             r#"

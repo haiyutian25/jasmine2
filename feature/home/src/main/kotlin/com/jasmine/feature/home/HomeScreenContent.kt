@@ -1192,8 +1192,16 @@ private fun ToolCard(
                 )
             } else {
                 Text(
-                    text = if (card.isError) "✕" else "✓",
-                    color = if (card.isError) errorColor else Color(0xFF2E9D5B),
+                    text = when {
+                        card.isError -> "✕"
+                        card.status == ToolStatus.CANCELLED -> "–"
+                        else -> "✓"
+                    },
+                    color = when {
+                        card.isError -> errorColor
+                        card.status == ToolStatus.CANCELLED -> mutedColor
+                        else -> Color(0xFF2E9D5B)
+                    },
                     fontSize = 14.sp,
                 )
             }

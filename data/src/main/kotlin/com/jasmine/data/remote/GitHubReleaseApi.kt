@@ -12,12 +12,14 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.time.Clock
 import javax.inject.Inject
 
 /** 一条 GitHub 发布里界面用得上的部分。 */
@@ -49,6 +51,8 @@ data class GitHubReleaseEndpoints(
     val repoUrl: String = "https://github.com/haiyutian25/jasmine2",
     /** 发布产物的命名前缀，资产名是 `<前缀><tag>.apk`，与发布工作流一致。 */
     val apkAssetPrefix: String = "Jasmine-arm64-",
+    /** 设备支持的 ABI，按系统优先级排列。 */
+    val supportedAbis: List<String> = listOf("arm64-v8a"),
 )
 
 interface GitHubReleaseApi {
@@ -69,18 +73,21 @@ class GitHubReleaseApiImpl @Inject constructor(
     private val endpoints: GitHubReleaseEndpoints,
     private val json: Json,
     private val errorMapper: RemoteErrorMapper,
+    private val clock: Clock = Clock.systemUTC(),
 ) : GitHubReleaseApi {
 
     /** 上一次成功读到的发布与它的 ETag，用来发条件请求。 */
+    @Volatile
     private var cached: CachedRelease? = null
 
     /** 配额耗尽后的静默期（毫秒时间戳），期间只读信息流。 */
+    @Volatile
     private var apiBlockedUntilMillis: Long = 0L
 
     override suspend fun latestRelease(currentVersion: String): AppResult<RemoteRelease?> =
         withContext(ioDispatcher) {
             // 1. 配额还没恢复：直接走不计数的信息流
-            if (nowMillis() < apiBlockedUntilMillis) {
+            if (clock.millis() < apiBlockedUntilMillis) {
                 return@withContext fetchFromFeed(currentVersion)
             }
 
@@ -89,7 +96,6 @@ class GitHubReleaseApiImpl @Inject constructor(
                 is AppResult.Failure ->
                     // 2. 被限流了：记下恢复时间，这一次改读信息流
                     if (direct.error.isRateLimited()) {
-                        blockApiUntilReset()
                         fetchFromFeed(currentVersion)
                     } else {
                         direct
@@ -121,7 +127,7 @@ class GitHubReleaseApiImpl @Inject constructor(
 
                 val release = json.parseToJsonElement(response.body.string()).jsonObject
                 val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val apk = release["assets"].asApkAsset()
+                val apk = release["assets"].asApkAsset(tag)
                 val parsed = RemoteRelease(
                     tagName = tag,
                     title = release["name"]?.jsonPrimitive?.contentOrNull
@@ -139,49 +145,65 @@ class GitHubReleaseApiImpl @Inject constructor(
             }
         }
 
-    /**
-     * 记住配额状态：剩余为 0 就按 `X-RateLimit-Reset` 静默到重置时刻。
-     *
-     * 头部缺失时什么都不做——不能因为读不到就以为被限流了。
-     */
+    /** GitHub 的 reset 是 Unix 秒。限流或配额耗尽且缺少有效时间时使用本地退避。 */
     private fun rememberRateLimit(response: okhttp3.Response) {
-        val remaining = response.header("X-RateLimit-Remaining")?.toIntOrNull() ?: return
-        if (remaining > 0) return
-        val resetSeconds = response.header("X-RateLimit-Reset")?.toLongOrNull() ?: return
-        apiBlockedUntilMillis = resetSeconds * 1_000
+        val limited = response.code == 403 || response.code == 429
+        val exhausted = response.header("X-RateLimit-Remaining")?.toIntOrNull() == 0
+        if (!limited && !exhausted) return
+        val now = clock.millis()
+        val resetSeconds = response.header("X-RateLimit-Reset")?.toLongOrNull()
+            ?.takeIf { it in 0..Long.MAX_VALUE / 1_000 }
+            ?.times(1_000)
+            ?.takeIf { it > now }
+        apiBlockedUntilMillis = when {
+            resetSeconds != null -> resetSeconds
+            limited || exhausted -> now + BLIND_BACKOFF_MILLIS
+            else -> 0L
+        }
     }
 
-    /** 403 / 429 没给重置时间时，保守地退避一段时间，避免每次点击都先撞一次墙。 */
-    private fun blockApiUntilReset() {
-        if (apiBlockedUntilMillis > nowMillis()) return
-        apiBlockedUntilMillis = nowMillis() + BLIND_BACKOFF_MILLIS
-    }
-
-    private fun nowMillis(): Long = System.nanoTime() / 1_000_000
-
-    /**
-     * 从 assets 里挑出安装包：只认 `.apk` 结尾的那一个。
-     *
-     * 校验值取 GitHub 自己算的 `digest`（`sha256:...`）；没有就不校验，
-     * 下载完仍会核对大小，不会把明显残缺的包交给安装器。
-     */
-    private fun JsonElement?.asApkAsset(): RemoteApk? {
-        val assets = (this as? JsonArray) ?: return null
-        var apk: RemoteApk? = null
-        assets.forEach { asset ->
-            val fields = asset as? JsonObject ?: return@forEach
-            val name = fields["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (!name.endsWith(".apk")) return@forEach
-            apk = RemoteApk(
-                url = fields["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+    /** 严格匹配本次发布的应用名、ABI 和 tag，避免下载其他架构、旧版或调试包。 */
+    private fun JsonElement?.asApkAsset(tag: String): RemoteApk? {
+        val assets = this as? JsonArray ?: return null
+        if (tag.isBlank()) return null
+        val byName = assets.filterIsInstance<JsonObject>().associateBy {
+            (it["name"] as? JsonPrimitive)?.contentOrNull?.lowercase()
+        }
+        val prefixes = preferredApkPrefixes()
+        for (prefix in prefixes) {
+            val fields = byName["$prefix$tag.apk".lowercase()] ?: continue
+            val url = fields["browser_download_url"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: continue
+            return RemoteApk(
+                url = url,
                 sizeBytes = fields["size"]?.jsonPrimitive?.longOrNull,
                 sha256 = fields["digest"]?.jsonPrimitive?.contentOrNull
                     ?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
                     ?.substringAfter(':'),
             )
         }
-        return apk
+        return null
     }
+
+    /** 设备 ABI 的优先顺序与系统报告顺序一致，最后才接受 universal 包。 */
+    private fun preferredApkPrefixes(): List<String> = buildList {
+        endpoints.supportedAbis.forEach { abi ->
+            when (abi) {
+                "arm64-v8a" -> {
+                    endpoints.apkAssetPrefix
+                        .takeIf { it.isNotBlank() }
+                        ?.let(::add)
+                    add("Jasmine-arm64-v8a-")
+                }
+                "armeabi-v7a" -> {
+                    add("Jasmine-armv7-")
+                    add("Jasmine-armeabi-v7a-")
+                }
+                "x86", "x86_64" -> add("Jasmine-$abi-")
+            }
+        }
+        add("Jasmine-universal-")
+    }.distinct()
 
     /**
      * 走信息流：tag、发布页、以及正文都在里面。
@@ -216,8 +238,10 @@ class GitHubReleaseApiImpl @Inject constructor(
                         ?: tag,
                     notes = content.toPlainText(),
                     pageUrl = "${endpoints.repoUrl}/releases/tag/$tag",
-                    apkUrl = "${endpoints.repoUrl}/releases/download/$tag/" +
-                        "${endpoints.apkAssetPrefix}$tag.apk",
+                    // Atom 没有资产列表，按设备 ABI 推导发布工作流约定的包名。
+                    apkUrl = preferredApkPrefixes().firstOrNull()?.let { prefix ->
+                        "${endpoints.repoUrl}/releases/download/$tag/$prefix$tag.apk"
+                    },
                 )
             }
         }

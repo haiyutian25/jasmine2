@@ -13,6 +13,6 @@ pub mod message;
 pub mod provider;
 
 pub use error::{ProviderError, RetryPolicy};
-pub use event::{TokenUsage, TurnMetrics, TurnObserver};
+pub use event::{LoopMetrics, TokenUsage, TurnMetrics, TurnObserver};
 pub use message::{Message, Role, ToolCall, now_millis};
 pub use provider::ProviderProtocol;

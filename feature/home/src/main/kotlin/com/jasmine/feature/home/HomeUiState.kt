@@ -16,13 +16,25 @@ import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.CrashReport
 import com.jasmine.domain.model.NavigationStyle
 
-/** 一次工具调用/结果卡片在界面上的状态。 */
+internal enum class ToolStatus { RUNNING, SUCCEEDED, FAILED, CANCELLED, INCOMPLETE }
+
+/** 展示文字由状态派生，工具结果只按 callId 匹配。 */
 internal data class ChatToolCardUi(
-    val title: String,
+    val callId: String,
+    val name: String,
     val detail: String,
-    val isRunning: Boolean = false,
-    val isError: Boolean = false,
-)
+    val status: ToolStatus,
+) {
+    val isRunning: Boolean get() = status == ToolStatus.RUNNING
+    val isError: Boolean get() = status == ToolStatus.FAILED || status == ToolStatus.INCOMPLETE
+    val title: String get() = when (status) {
+        ToolStatus.RUNNING -> "正在调用工具 · $name"
+        ToolStatus.SUCCEEDED -> "工具 · $name"
+        ToolStatus.FAILED -> "工具 · $name（失败）"
+        ToolStatus.CANCELLED -> "工具 · $name（已停止）"
+        ToolStatus.INCOMPLETE -> "工具 · $name（未收到结果）"
+    }
+}
 
 /** 聊天消息在界面上的状态。 */
 internal data class ChatMessageUi(

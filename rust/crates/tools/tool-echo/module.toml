@@ -11,3 +11,7 @@ text = "回显工具不访问文件或网络，只把输入文本原样返回；
 name = "echo"
 description = "返回给定文本的原文内容。"
 parameters = { type = "object", properties = { text = { type = "string", description = "要回显的文本内容" } }, required = ["text"], additionalProperties = false }
+parallel_safe = true
+has_side_effects = false
+idempotent = true
+requires_confirmation = false

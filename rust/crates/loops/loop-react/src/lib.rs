@@ -15,8 +15,9 @@ mod tests {
         assert_eq!(manifest.kind, ModuleKind::Loop);
         assert!(manifest.tools.is_empty());
         let config = manifest.loop_config.expect("Loop 模块必须声明 [loop]");
-        assert!(config.max_iterations > 0);
-        assert!(!config.termination.trim().is_empty());
+        config.validate().unwrap();
+        assert!(config.require_final_answer);
+        assert_eq!(config.max_model_calls, config.max_tool_rounds + 1);
         assert!(
             manifest
                 .prompts

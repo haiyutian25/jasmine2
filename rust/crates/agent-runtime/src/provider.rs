@@ -34,11 +34,11 @@ pub use agent_protocol::ProviderError as ModelError;
 
 /// 一次模型调用的入参：对话历史与可用工具（工具规格来自装配产物）。
 #[derive(Debug, Clone)]
-pub struct ChatRequest {
-    pub messages: Vec<Message>,
-    pub tools: Vec<ToolSpec>,
+pub struct ChatRequest<'a> {
+    pub messages: &'a [Message],
+    pub tools: &'a [ToolSpec],
     /// 用户选择的思考强度（档位值来自 [`ReasoningEffortTable`]）；为空表示不指定。
-    pub reasoning_effort: Option<String>,
+    pub reasoning_effort: Option<&'a str>,
 }
 
 /// 供应商返回的补全结果。
@@ -93,7 +93,7 @@ pub trait ChatSink {
 pub trait ModelProvider: Send + Sync {
     fn complete(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError>;
@@ -396,7 +396,7 @@ impl HttpProvider {
 impl ModelProvider for HttpProvider {
     fn complete(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
@@ -411,7 +411,7 @@ impl ModelProvider for HttpProvider {
 impl HttpProvider {
     async fn stream_async(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
@@ -453,19 +453,19 @@ impl HttpProvider {
 
     async fn openai_chat(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
         let url = chat::endpoint(&self.base_url);
         let tools = if self.model_supports_tool_calls() {
-            tool_definitions(&request.tools)
+            tool_definitions(request.tools)
         } else {
             Vec::new()
         };
         let mut body = chat::build_body_with_tools_and_reasoning(
             &self.model,
-            &request.messages,
+            request.messages,
             self.temperature(),
             self.max_output_tokens(),
             true,
@@ -477,7 +477,7 @@ impl HttpProvider {
             self.reasoning_provider,
             self.model_config.as_ref(),
             &mut body,
-            request.reasoning_effort.as_deref(),
+            request.reasoning_effort,
         );
         if let Some(model) = &self.model_config {
             prepare_chat_completions_body(&mut body, model, true, false);
@@ -524,19 +524,19 @@ impl HttpProvider {
     /// 请求体、推理字段与流式事件解析走 [`agent_protocols::openai::responses`]。
     async fn openai_responses(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
         let url = responses::endpoint(&self.base_url);
         let tools = if self.model_supports_tool_calls() {
-            responses_tool_definitions(&request.tools)
+            responses_tool_definitions(request.tools)
         } else {
             Vec::new()
         };
         let mut body = responses::build_body_with_tools(
             &self.model,
-            &request.messages,
+            request.messages,
             self.temperature(),
             self.max_output_tokens(),
             true,
@@ -546,7 +546,7 @@ impl HttpProvider {
             self.reasoning_provider,
             self.model_config.as_ref(),
             &mut body,
-            request.reasoning_effort.as_deref(),
+            request.reasoning_effort,
         );
         let auth = format!("Bearer {}", self.api_key);
         let headers = [
@@ -588,19 +588,19 @@ impl HttpProvider {
 
     async fn claude(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
         let url = claude::endpoint(&self.base_url);
         let claude_tools = if self.model_supports_tool_calls() {
-            claude_tool_definitions(&request.tools)
+            claude_tool_definitions(request.tools)
         } else {
             Vec::new()
         };
         let mut body = claude::build_body_with_tools_and_reasoning(
             &self.model,
-            &request.messages,
+            request.messages,
             self.max_output_tokens(),
             self.temperature(),
             true,
@@ -612,7 +612,7 @@ impl HttpProvider {
             self.reasoning_provider,
             self.model_config.as_ref(),
             &mut body,
-            request.reasoning_effort.as_deref(),
+            request.reasoning_effort,
         );
         let headers: Vec<(&str, &str)> = claude::HEADERS
             .iter()
@@ -666,18 +666,18 @@ impl HttpProvider {
 
     async fn gemini(
         &self,
-        request: &ChatRequest,
+        request: &ChatRequest<'_>,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError> {
         let url = gemini::endpoint(&self.base_url, &self.model, true);
         let gemini_tools = if self.model_supports_tool_calls() {
-            gemini_tool_definitions(&request.tools)
+            gemini_tool_definitions(request.tools)
         } else {
             Vec::new()
         };
         let mut body = gemini::build_body_with_tools(
-            &request.messages,
+            request.messages,
             self.temperature(),
             self.max_output_tokens(),
             &gemini_tools,
@@ -687,7 +687,7 @@ impl HttpProvider {
             self.reasoning_provider,
             self.model_config.as_ref(),
             &mut body,
-            request.reasoning_effort.as_deref(),
+            request.reasoning_effort,
         );
         let headers = [
             ("x-goog-api-key", self.api_key.as_str()),
@@ -1799,10 +1799,12 @@ mod tests {
         }
     }
 
-    fn request() -> ChatRequest {
+    fn request<'a>() -> ChatRequest<'a> {
+        static MESSAGES: std::sync::LazyLock<[Message; 1]> =
+            std::sync::LazyLock::new(|| [Message::user("hi")]);
         ChatRequest {
-            messages: vec![Message::user("hi")],
-            tools: Vec::new(),
+            messages: &*MESSAGES,
+            tools: &[],
             reasoning_effort: None,
         }
     }
@@ -2382,8 +2384,9 @@ mod tests {
         let mut assistant = Message::assistant("答");
         assistant.reasoning_content = Some("先前思考".to_string());
         let mut chat_request = request();
-        chat_request.messages = vec![Message::user("问"), assistant];
-        chat_request.reasoning_effort = Some("max".to_string());
+        let messages = [Message::user("问"), assistant];
+        chat_request.messages = &messages;
+        chat_request.reasoning_effort = Some("max");
         let cancel = CancelToken::new();
         let mut sink = RecordingSink::default();
         provider
@@ -2431,13 +2434,15 @@ mod tests {
         .unwrap()
         .with_model_config(Some(config));
         let mut chat_request = request();
-        chat_request.tools = vec![ToolSpec {
+        let tools = [ToolSpec {
+            execution: Default::default(),
             name: "echo".to_string(),
             description: "echo text".to_string(),
             parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
         }];
+        chat_request.tools = &tools;
         // 强制思考模型：即使传 none 也按 defaultEffort 开启。
-        chat_request.reasoning_effort = Some("none".to_string());
+        chat_request.reasoning_effort = Some("none");
         let cancel = CancelToken::new();
         let mut sink = RecordingSink::default();
         provider
@@ -2482,13 +2487,16 @@ mod tests {
         let mut assistant = Message::assistant("答");
         assistant.reasoning_content = Some("先前思考".to_string());
         let mut chat_request = request();
-        chat_request.messages = vec![Message::user("问"), assistant];
-        chat_request.tools = vec![ToolSpec {
+        let messages = [Message::user("问"), assistant];
+        chat_request.messages = &messages;
+        let tools = [ToolSpec {
+            execution: Default::default(),
             name: "echo".to_string(),
             description: "echo text".to_string(),
             parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
         }];
-        chat_request.reasoning_effort = Some("max".to_string());
+        chat_request.tools = &tools;
+        chat_request.reasoning_effort = Some("max");
         let cancel = CancelToken::new();
         let mut sink = RecordingSink::default();
         provider
@@ -2552,12 +2560,14 @@ mod tests {
         ]);
         let provider = responses_provider(transport.clone(), None);
         let mut chat_request = request();
-        chat_request.tools = vec![ToolSpec {
+        let tools = [ToolSpec {
+            execution: Default::default(),
             name: "echo".to_string(),
             description: "echo text".to_string(),
             parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
         }];
-        chat_request.reasoning_effort = Some("medium".to_string());
+        chat_request.tools = &tools;
+        chat_request.reasoning_effort = Some("medium");
         let cancel = CancelToken::new();
         let mut sink = RecordingSink::default();
         let response = provider
@@ -2599,7 +2609,7 @@ mod tests {
 
         // 第二轮：助手 tool_calls 与工具结果回灌为 function_call / function_call_output 条目。
         let mut followup = request();
-        followup.messages = vec![
+        let messages = [
             Message::system("系统提示"),
             Message::user("hi"),
             Message::assistant_with_tool_calls(
@@ -2612,6 +2622,7 @@ mod tests {
             ),
             Message::tool_result("call_1", "hi"),
         ];
+        followup.messages = &messages;
         let mut sink2 = RecordingSink::default();
         let second = provider
             .complete(&followup, &cancel, &mut sink2)
@@ -2704,12 +2715,14 @@ mod tests {
         .unwrap();
         let provider = responses_provider(transport.clone(), Some(config));
         let mut chat_request = request();
-        chat_request.tools = vec![ToolSpec {
+        let tools = [ToolSpec {
+            execution: Default::default(),
             name: "echo".to_string(),
             description: "e".to_string(),
             parameters: agent_core::Json::obj([("type", agent_core::Json::str("object"))]),
         }];
-        chat_request.reasoning_effort = Some("high".to_string());
+        chat_request.tools = &tools;
+        chat_request.reasoning_effort = Some("high");
         let cancel = CancelToken::new();
         let mut sink = RecordingSink::default();
         provider

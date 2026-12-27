@@ -1,10 +1,11 @@
 use crate::json::Json;
-use crate::manifest::ToolSpec;
+pub use crate::manifest::{LoopConfig as LoopDeclaration, ModelConfig as ModelDeclaration};
+use crate::manifest::{ToolPolicy, ToolSpec};
 use crate::schema::validate_schema;
 use sha2::{Digest, Sha256};
 
 /// 产物格式版本：运行时据此判断兼容性。
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleRef {
@@ -13,17 +14,18 @@ pub struct ModuleRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoopDeclaration {
-    pub max_iterations: u32,
-    pub termination: String,
+pub struct RuntimeContract {
+    pub loop_decl: LoopDeclaration,
+    pub model_decl: Option<ModelDeclaration>,
+    pub tools: Vec<ToolSpec>,
+    pub permissions: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelDeclaration {
-    pub protocols: Vec<String>,
-    pub credential: String,
-    pub supports_function_calling: bool,
-    pub supports_streaming: bool,
+/// 自然语言片段与运行策略分开保存，普通会话无需读取这些文本。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptPack {
+    pub instructions: String,
+    pub open_ui: Option<String>,
 }
 
 /// 装配产物：预览页与运行时消费的唯一事实源。
@@ -33,11 +35,8 @@ pub struct Artifact {
     pub format_version: u32,
     pub assembler_version: String,
     pub modules: Vec<ModuleRef>,
-    pub loop_decl: LoopDeclaration,
-    pub model_decl: Option<ModelDeclaration>,
-    pub prompt: String,
-    pub tools: Vec<ToolSpec>,
-    pub permissions: Vec<String>,
+    pub runtime: RuntimeContract,
+    pub prompt_pack: PromptPack,
     pub fingerprint: String,
 }
 
@@ -60,14 +59,48 @@ impl Artifact {
                         .collect(),
                 ),
             ),
+            ("runtime", self.runtime.to_json()),
+            (
+                "prompt_pack",
+                Json::obj([
+                    ("instructions", Json::str(&self.prompt_pack.instructions)),
+                    (
+                        "open_ui",
+                        self.prompt_pack
+                            .open_ui
+                            .as_ref()
+                            .map(Json::str)
+                            .unwrap_or(Json::Null),
+                    ),
+                ]),
+            ),
+            ("fingerprint", Json::str(&self.fingerprint)),
+        ])
+    }
+}
+
+impl RuntimeContract {
+    fn to_json(&self) -> Json {
+        let policy = &self.loop_decl;
+        Json::obj([
             (
                 "loop",
                 Json::obj([
+                    ("max_model_calls", Json::int(policy.max_model_calls.into())),
+                    ("max_tool_rounds", Json::int(policy.max_tool_rounds.into())),
                     (
-                        "max_iterations",
-                        Json::int(self.loop_decl.max_iterations as i64),
+                        "require_final_answer",
+                        Json::Bool(policy.require_final_answer),
                     ),
-                    ("termination", Json::str(&self.loop_decl.termination)),
+                    (
+                        "max_tool_output_tokens",
+                        Json::int(policy.max_tool_output_tokens.into()),
+                    ),
+                    ("tool_timeout_ms", Json::int(policy.tool_timeout_ms.into())),
+                    (
+                        "max_parallel_tools",
+                        Json::int(policy.max_parallel_tools.into()),
+                    ),
                 ]),
             ),
             (
@@ -88,7 +121,6 @@ impl Artifact {
                     None => Json::Null,
                 },
             ),
-            ("prompt", Json::str(&self.prompt)),
             (
                 "tools",
                 Json::Array(self.tools.iter().map(ToolSpec::to_json).collect()),
@@ -97,10 +129,17 @@ impl Artifact {
                 "permissions",
                 Json::Array(self.permissions.iter().map(Json::str).collect()),
             ),
-            ("fingerprint", Json::str(&self.fingerprint)),
         ])
     }
+}
 
+fn flag(json: &Json, key: &str) -> Result<bool, String> {
+    json.get(key)
+        .and_then(Json::as_bool)
+        .ok_or_else(|| format!("{key} 必须是布尔值"))
+}
+
+impl Artifact {
     /// 剔除指纹字段后的规范化 JSON 字节：指纹计算口径的唯一来源。
     pub fn canonical_bytes_without_fingerprint(&self) -> Vec<u8> {
         let mut json = self.to_json();
@@ -162,11 +201,8 @@ impl Artifact {
             "format_version",
             "assembler_version",
             "modules",
-            "loop",
-            "model",
-            "prompt",
-            "tools",
-            "permissions",
+            "runtime",
+            "prompt_pack",
             "fingerprint",
         ];
         for key in entries.iter().map(|(key, _)| key.as_str()) {
@@ -212,22 +248,28 @@ impl Artifact {
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let loop_json = json.get("loop").ok_or_else(|| "缺少 loop".to_string())?;
-        let loop_decl = LoopDeclaration {
-            max_iterations: loop_json
-                .get("max_iterations")
+        let runtime = json.get("runtime").ok_or("缺少 runtime")?;
+        let loop_json = runtime.get("loop").ok_or("缺少 runtime.loop")?;
+        let number = |key: &str| {
+            loop_json
+                .get(key)
                 .and_then(Json::as_i64)
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| "loop.max_iterations 必须是正整数".to_string())?,
-            termination: loop_json
-                .get("termination")
-                .and_then(Json::as_str)
-                .ok_or_else(|| "loop.termination 必须是字符串".to_string())?
-                .to_string(),
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| format!("loop.{key} 必须是非负整数"))
         };
+        let loop_decl = LoopDeclaration {
+            max_model_calls: number("max_model_calls")?,
+            max_tool_rounds: number("max_tool_rounds")?,
+            require_final_answer: flag(loop_json, "require_final_answer")?,
+            max_tool_output_tokens: number("max_tool_output_tokens")?,
+            tool_timeout_ms: number("tool_timeout_ms")?,
+            max_parallel_tools: number("max_parallel_tools")?,
+        };
+        loop_decl.validate()?;
 
-        let model_decl = match json.get("model") {
-            Some(Json::Null) | None => None,
+        let model_decl = match runtime.get("model") {
+            Some(Json::Null) => None,
+            None => return Err("缺少 runtime.model".into()),
             Some(model_json) => Some(ModelDeclaration {
                 protocols: model_json
                     .get("protocols")
@@ -256,13 +298,21 @@ impl Artifact {
             }),
         };
 
-        let prompt = json
-            .get("prompt")
-            .and_then(Json::as_str)
-            .ok_or_else(|| "prompt 必须是字符串".to_string())?
-            .to_string();
+        let pack = json.get("prompt_pack").ok_or("缺少 prompt_pack")?;
+        let prompt_pack = PromptPack {
+            instructions: pack
+                .get("instructions")
+                .and_then(Json::as_str)
+                .ok_or("prompt_pack.instructions 必须是字符串")?
+                .to_string(),
+            open_ui: match pack.get("open_ui") {
+                Some(Json::Null) => None,
+                Some(Json::Str(text)) if !text.trim().is_empty() => Some(text.clone()),
+                _ => return Err("prompt_pack.open_ui 必须是非空字符串或 null".into()),
+            },
+        };
 
-        let tools = json
+        let tools = runtime
             .get("tools")
             .and_then(Json::as_array)
             .ok_or_else(|| "tools 必须是数组".to_string())?
@@ -280,7 +330,7 @@ impl Artifact {
             })
             .collect::<Result<Vec<_>, String>>()?;
 
-        let permissions = json
+        let permissions = runtime
             .get("permissions")
             .and_then(Json::as_array)
             .ok_or_else(|| "permissions 必须是字符串数组".to_string())?
@@ -302,11 +352,13 @@ impl Artifact {
             format_version,
             assembler_version,
             modules,
-            loop_decl,
-            model_decl,
-            prompt,
-            tools,
-            permissions,
+            runtime: RuntimeContract {
+                loop_decl,
+                model_decl,
+                tools,
+                permissions,
+            },
+            prompt_pack,
             fingerprint,
         })
     }
@@ -318,11 +370,33 @@ impl ToolSpec {
             ("name", Json::str(&self.name)),
             ("description", Json::str(&self.description)),
             ("parameters", self.parameters.clone()),
+            (
+                "execution",
+                Json::obj([
+                    ("parallel_safe", Json::Bool(self.execution.parallel_safe)),
+                    (
+                        "has_side_effects",
+                        Json::Bool(self.execution.has_side_effects),
+                    ),
+                    ("idempotent", Json::Bool(self.execution.idempotent)),
+                    (
+                        "requires_confirmation",
+                        Json::Bool(self.execution.requires_confirmation),
+                    ),
+                ]),
+            ),
         ])
     }
 
     pub fn from_json(json: &Json) -> Result<ToolSpec, String> {
+        let policy = json.get("execution").ok_or("tools[].execution 缺失")?;
         Ok(ToolSpec {
+            execution: ToolPolicy {
+                parallel_safe: flag(policy, "parallel_safe")?,
+                has_side_effects: flag(policy, "has_side_effects")?,
+                idempotent: flag(policy, "idempotent")?,
+                requires_confirmation: flag(policy, "requires_confirmation")?,
+            },
             name: json
                 .get("name")
                 .and_then(Json::as_str)
@@ -353,21 +427,30 @@ mod tests {
                 id: "loop-react".to_string(),
                 version: "0.1.0".to_string(),
             }],
-            loop_decl: LoopDeclaration {
-                max_iterations: 4,
-                termination: "无工具调用时结束".to_string(),
+            prompt_pack: PromptPack {
+                instructions: "提示词".into(),
+                open_ui: None,
             },
-            model_decl: None,
-            prompt: "提示词".to_string(),
-            tools: vec![ToolSpec {
-                name: "read_file".to_string(),
-                description: "读取文件".to_string(),
-                parameters: Json::parse(
-                    r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
-                )
-                .unwrap(),
-            }],
-            permissions: vec!["fs.sandbox.read".to_string()],
+            runtime: RuntimeContract {
+                loop_decl: LoopDeclaration {
+                    max_model_calls: 4,
+                    max_tool_rounds: 3,
+                    require_final_answer: true,
+                    max_tool_output_tokens: 2000,
+                    tool_timeout_ms: 60000,
+                    max_parallel_tools: 4,
+                },
+                model_decl: None,
+                tools: vec![ToolSpec {
+                    execution: ToolPolicy::default(),
+                    name: "read_file".to_string(),
+                    description: "读取文件".to_string(),
+                    parameters: Json::parse(
+                        r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#,
+                    ).unwrap(),
+                }],
+                permissions: vec!["fs.sandbox.read".to_string()],
+            },
             fingerprint: String::new(),
         }
         .finalize()
@@ -386,7 +469,12 @@ mod tests {
     #[test]
     fn tampered_fingerprint_detected() {
         let mut artifact = sample_artifact();
-        artifact.prompt.push('!');
+        let mut changed_policy = artifact.clone();
+        changed_policy.runtime.tools[0]
+            .execution
+            .requires_confirmation = true;
+        assert!(changed_policy.verify_fingerprint().is_err());
+        artifact.prompt_pack.instructions.push('!');
         assert!(artifact.verify_fingerprint().is_err());
     }
 }

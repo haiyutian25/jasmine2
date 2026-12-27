@@ -48,7 +48,7 @@
 :docs-test           公开契约参考代码编译（ARCH-033）
 ```
 
-Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-models`、`agent-history`、`agent-usage`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo` 模块）。Android 侧已内置编译产物：
+Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-models`、`agent-history`、`agent-usage`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo`、`ui-openui` 模块）。Android 侧已内置编译产物：
 
 - `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`
 - `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（由 `uniffi-bindgen --library` 生成的 Kotlin 绑定）
@@ -83,11 +83,13 @@ cargo run -p uniffi-bindgen -- generate \
 
 1. 启动后进入聊天页；首次使用请到 **设置 → 模型配置** 填写协议、Base URL、模型名与 API Key 并保存（例如 OpenAI 兼容端点）。
 2. 回到聊天页输入内容发送；回复会流式展示正文、可折叠的思考过程与工具调用卡片，可随时停止或复制结果。
-3. 输入框左侧 `+` 可选择附件标签；点击设置 → **模拟预览** 可查看搜索、终端、diff、思考、工具、MCP 等模拟卡片效果。
-4. 设置中其余页面（颜色模式、语言、导航样式、检查更新、关于）与悬浮导航/悬浮按钮保持原有交互。
+3. 直接描述需求，例如“帮我做一份能勾选的旅行清单”，无需输入命令、切换模式或打开开关。模型根据对话选择文字、图表或交互组件。点击组件继续对话时，应用会一并提交表单内容。
+4. 输入框左侧 `+` 可选择附件标签；点击设置 → **模拟预览** 可查看搜索、终端、diff、思考、工具、MCP 等模拟卡片效果。
+5. 设置中其余页面（颜色模式、语言、导航样式、检查更新、关于）与悬浮导航/悬浮按钮保持原有交互。
 
 ## 说明与边界
 
 - 附件目前是标签模拟，未接入系统照片/文件选择器；模拟预览页的联网搜索、终端、diff 为演示动画，实际会话只渲染 Rust Agent 返回的正文、思考与工具调用/结果。
-- 当前 Rust 工具调用协议对 OpenAI Chat Completions 支持最完整（含函数调用流式分片）；Claude / Gemini 协议为文本流式。
+- Rust 通过 OpenAI Chat Completions、OpenAI Responses、Claude 和 Gemini 的结构化字段发送工具定义。当前会话需要流式模型。完整历史随请求发送，工具输出仍按单条上限截断。
+- 默认策略位于 [loop-react 清单](rust/crates/loops/loop-react/module.toml)。每条用户消息最多触发 8 轮工具调用，另留 1 次模型请求收尾。工具执行和接口迁移详见 [Agent Loop 装配与运行策略](docs/adr/agent-loop-v2.md)。
 - 架构规范见 `Android_现代化应用架构设计规范_修订版V3.md`；架构校验配置位于 `build-logic/architecture/` 与 `architecture/`。

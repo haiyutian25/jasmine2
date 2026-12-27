@@ -58,7 +58,9 @@ impl CancelToken {
             .wakers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for waker in wakers.drain(..) {
+        let pending = std::mem::take(&mut *wakers);
+        drop(wakers);
+        for waker in pending {
             waker.wake();
         }
     }
@@ -73,43 +75,32 @@ impl CancelToken {
 
     /// 等待取消信号：未取消时挂起，`cancel()` 调用后立即就绪。
     pub fn cancelled(&self) -> CancelledFuture<'_> {
-        CancelledFuture { state: &self.state }
+        CancelledFuture { token: self }
     }
 }
 
 /// [`CancelToken::cancelled`] 返回的 future，可安全地反复 poll。
 pub struct CancelledFuture<'a> {
-    state: &'a CancelState,
+    token: &'a CancelToken,
 }
 
 impl Future for CancelledFuture<'_> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.state.cancelled.load(Ordering::SeqCst) {
-            return Poll::Ready(());
-        }
-        {
-            let mut wakers = self
-                .state
-                .wakers
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // 拿到锁后再检查一次，避免与 cancel() 的置位竞争而丢失唤醒。
-            if self.state.cancelled.load(Ordering::SeqCst) {
+        let mut current = Some(self.token);
+        while let Some(token) = current {
+            let mut wakers = token.state.wakers.lock().unwrap_or_else(|e| e.into_inner());
+            if token.state.cancelled.load(Ordering::SeqCst) {
                 return Poll::Ready(());
             }
-            // 同一 future 可能被多次 poll（例如被 select! 反复驱动），去重避免无限增长。
             let waker = cx.waker();
             if !wakers.iter().any(|existing| existing.will_wake(waker)) {
                 wakers.push(waker.clone());
             }
+            current = token.parent.as_deref();
         }
-        if self.state.cancelled.load(Ordering::SeqCst) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
+        Poll::Pending
     }
 }
 
@@ -140,5 +131,11 @@ mod tests {
         assert!(!other.is_cancelled());
         parent.cancel();
         assert!(other.is_cancelled());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(
+            Pin::new(&mut other.cancelled())
+                .poll(&mut context)
+                .is_ready()
+        );
     }
 }

@@ -17,8 +17,8 @@ internal object HomeReducer {
             attachments = state.attachments.filterIndexed { index, _ -> index != mutation.index },
         )
         is HomeMutation.ChatSendStarted -> state.copy(
-            input = "",
-            attachments = emptyList(),
+            input = if (mutation.source == SendSource.COMPOSER) "" else state.input,
+            attachments = if (mutation.source == SendSource.COMPOSER) emptyList() else state.attachments,
             isSending = true,
             error = null,
             messages = state.messages +
@@ -35,54 +35,38 @@ internal object HomeReducer {
             it.copy(reasoningSeconds = mutation.seconds)
         }
         is HomeMutation.ChatToolStarted -> updateMessage(state, mutation.id) { message ->
+            if (!message.isStreaming || message.toolCards.any { it.callId == mutation.callId }) {
+                return@updateMessage message
+            }
             message.copy(
                 toolCards = message.toolCards + ChatToolCardUi(
-                    title = "正在调用工具 · ${mutation.name}",
+                    callId = mutation.callId,
+                    name = mutation.name,
                     detail = mutation.arguments,
-                    isRunning = true,
+                    status = ToolStatus.RUNNING,
                 ),
             )
         }
         is HomeMutation.ChatToolFinished -> updateMessage(state, mutation.id) { message ->
-            val detail = buildString {
-                append(mutation.output)
-                if (mutation.truncated) append("\n（已截断）")
-            }
-            val finished = ChatToolCardUi(
-                title = if (mutation.isError) "工具 · ${mutation.name}（失败）" else "工具 · ${mutation.name}",
-                detail = detail,
-                isRunning = false,
-                isError = mutation.isError,
+            message.copy(
+                toolCards = message.toolCards.map { card ->
+                    if (card.isRunning && card.callId == mutation.callId) {
+                        card.copy(
+                            detail = mutation.output + if (mutation.truncated) "\n（已截断）" else "",
+                            status = if (mutation.isError) ToolStatus.FAILED else ToolStatus.SUCCEEDED,
+                        )
+                    } else {
+                        card
+                    }
+                },
             )
-            val runningIndex = message.toolCards
-                .indexOfLast { it.isRunning && it.title.contains(mutation.name) }
-                .takeIf { it >= 0 }
-                ?: message.toolCards.indexOfLast { it.isRunning }
-            val cards = if (runningIndex >= 0) {
-                message.toolCards.mapIndexed { index, card -> if (index == runningIndex) finished else card }
-            } else {
-                message.toolCards + finished
-            }
-            message.copy(toolCards = cards)
         }
         is HomeMutation.ChatUiStateUpdated -> updateMessage(state, mutation.id) {
             it.copy(uiState = mutation.state)
         }
-        is HomeMutation.ChatFailed -> updateMessage(state, mutation.id) {
-            it.copy(error = mutation.message, isStreaming = false)
-        }.copy(isSending = false)
-        is HomeMutation.ChatCompleted -> updateMessage(state, mutation.id) {
-            it.copy(isStreaming = false)
-        }.copy(isSending = false)
-        is HomeMutation.ChatCancelled -> updateMessage(state, mutation.id) { message ->
-            message.copy(
-                content = message.content.ifEmpty { "已停止生成" },
-                isStreaming = false,
-                toolCards = message.toolCards.map { card ->
-                    if (card.isRunning) card.copy(isRunning = false, title = card.title + "（已停止）") else card
-                },
-            )
-        }.copy(isSending = false)
+        is HomeMutation.ChatFailed -> finish(state, mutation.id, ToolStatus.FAILED, mutation.message)
+        is HomeMutation.ChatCompleted -> finish(state, mutation.id, ToolStatus.INCOMPLETE)
+        is HomeMutation.ChatCancelled -> finish(state, mutation.id, ToolStatus.CANCELLED)
         HomeMutation.ConversationCleared -> state.copy(
             messages = emptyList(),
             input = "",
@@ -162,6 +146,30 @@ internal object HomeReducer {
                 effectRecoveryRequired = decision.outcome == EnqueueOutcome.ACTION_BLOCKED,
             )
         }
+    }
+
+    private fun finish(
+        state: HomeUiState,
+        id: Long,
+        unfinished: ToolStatus,
+        error: String? = null,
+    ): HomeUiState {
+        // 重复或迟到的终态不得结束后续回合。
+        if (state.messages.none { it.id == id && it.isStreaming }) return state
+        return updateMessage(state, id) { message ->
+            message.copy(
+                error = error,
+                content = if (unfinished == ToolStatus.CANCELLED && message.content.isEmpty()) {
+                    "已停止生成"
+                } else {
+                    message.content
+                },
+                isStreaming = false,
+                toolCards = message.toolCards.map { card ->
+                    if (card.isRunning) card.copy(status = unfinished) else card
+                },
+            )
+        }.copy(isSending = false)
     }
 
     private fun updateMessage(

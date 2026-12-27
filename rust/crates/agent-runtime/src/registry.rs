@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
+    // 锁随阻塞任务持有到真正退出，避免超时后仍在执行的写操作与后续工具重叠。
+    pub(crate) execution_gate: Arc<tokio::sync::RwLock<()>>,
     module_ids: BTreeSet<String>,
     handlers: BTreeMap<String, Arc<dyn ToolHandler>>,
 }
@@ -35,6 +37,27 @@ impl ToolRegistry {
 
     pub fn handler(&self, tool_name: &str) -> Option<&Arc<dyn ToolHandler>> {
         self.handlers.get(tool_name)
+    }
+
+    pub fn validate_tools(
+        &self,
+        tools: &[agent_core::ToolSpec],
+    ) -> Result<(), crate::RuntimeError> {
+        for spec in tools {
+            let handler = self.handler(&spec.name).ok_or_else(|| {
+                crate::RuntimeError::new(
+                    "E_TOOL_NOT_FOUND",
+                    format!("工具 {} 未注册处理器", spec.name),
+                )
+            })?;
+            if handler.spec() != spec {
+                return Err(crate::RuntimeError::new(
+                    "E_TOOL_SPEC_MISMATCH",
+                    format!("工具 {} 的处理器与装配规格不一致", spec.name),
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn tool_names(&self) -> Vec<String> {

@@ -119,12 +119,11 @@ pub fn compute_session_usage_by_category(
 
 /// 将运行时消息历史转换为条目（过滤 system 消息，避免与系统提示词重复计入）。
 pub fn runtime_messages_to_history_items(messages: &[Message]) -> Vec<Value> {
-    let filtered: Vec<Message> = messages
+    messages
         .iter()
         .filter(|message| message.role != Role::System)
-        .cloned()
-        .collect();
-    crate::calc::history_items_from_messages(&filtered)
+        .flat_map(crate::calc::message_to_history_items)
+        .collect()
 }
 
 /// 辅助：把 `Message` 的 user 内容去隐藏区（预留给需要原文本的调用方）。

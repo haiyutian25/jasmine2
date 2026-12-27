@@ -38,7 +38,7 @@ interface AgentChatRepository {
     /** 读取 Rust 侧保存的历史会话列表。 */
     fun listConversations(): List<ChatConversationSummary>
 
-    /** 立即在 Rust 侧创建并落盘一个空会话（对齐 codex thread/start）。 */
+    /** 预分配空会话，首条消息提交时才落盘。 */
     fun createConversation(): ChatConversation?
 
     /** 读取某个历史会话的消息（供恢复显示）。 */

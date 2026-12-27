@@ -13,5 +13,9 @@ text = """## 循环协议
 4. 不再调用工具时，输出面向用户的最终回答。"""
 
 [loop]
-max_iterations = 8
-termination = "模型不再请求工具调用时正常结束；达到最大迭代数或收到取消令牌时终止。"
+max_model_calls = 9
+max_tool_rounds = 8
+require_final_answer = true
+max_tool_output_tokens = 2000
+tool_timeout_ms = 60000
+max_parallel_tools = 4

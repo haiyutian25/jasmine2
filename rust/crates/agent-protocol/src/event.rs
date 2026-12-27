@@ -53,6 +53,20 @@ pub struct TurnMetrics {
     pub retries: u32,
     pub model_calls: u32,
     pub tool_calls: u32,
+    pub tool_rounds: u32,
+    pub tool_wait_ms: u64,
+    pub success: bool,
+}
+
+/// 每次模型调用及其后续工具组的独立指标，prompt_tokens 为供应商报告值。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LoopMetrics {
+    pub model_call: u32,
+    pub model_ms: u64,
+    pub prompt_tokens: Option<u64>,
+    pub tool_calls: u32,
+    pub tool_wait_ms: u64,
+    pub tools_enabled: bool,
     pub success: bool,
 }
 
@@ -66,6 +80,8 @@ pub trait TurnObserver: Send + Sync {
     fn on_turn_completed(&self, turn_id: u64, latency_ms: u64, usage: Option<TokenUsage>);
 
     fn on_turn_failed(&self, turn_id: u64, latency_ms: u64, error: &ProviderError);
+
+    fn on_loop_metrics(&self, _metrics: &LoopMetrics) {}
 
     /// 轮次结束时的汇总指标（成功与失败都会调用）。
     fn on_turn_metrics(&self, _metrics: &TurnMetrics) {}

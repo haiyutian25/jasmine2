@@ -36,36 +36,77 @@ pub struct ContextUsageFact {
 
 /// 完整的会话记录。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Conversation {
+pub struct Conversation<M = Vec<Message>> {
     pub id: String,
     pub title: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
-    pub messages: Vec<Message>,
+    pub messages: M,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_usage: Vec<ContextUsageFact>,
 }
 
+// 摘要只作可重建缓存。文件大小和修改时间用于发现崩溃后未同步的索引项。
 #[derive(Debug, Serialize, Deserialize)]
-struct StoredConversation {
-    id: String,
-    title: String,
-    created_at_ms: u64,
-    updated_at_ms: u64,
-    messages: Vec<Message>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    context_usage: Vec<ContextUsageFact>,
+struct IndexEntry {
+    summary: ConversationSummary,
+    len: u64,
+    modified: std::time::SystemTime,
 }
 
-/// 会话历史存储：根目录下每个会话一个 `{id}.json`。
+impl IndexEntry {
+    fn from_file(path: &Path, conversation: &Conversation<impl AsRef<[Message]>>) -> Option<Self> {
+        let metadata = path.metadata().ok()?;
+        Some(Self {
+            summary: ConversationSummary {
+                id: conversation.id.clone(),
+                title: conversation.title.clone(),
+                updated_at_ms: conversation.updated_at_ms,
+                message_count: display_message_count(conversation.messages.as_ref()),
+            },
+            len: metadata.len(),
+            modified: metadata.modified().ok()?,
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        path.metadata().is_ok_and(|metadata| {
+            metadata.len() == self.len && metadata.modified().ok() == Some(self.modified)
+        })
+    }
+}
+
+type Index = HashMap<String, IndexEntry>;
+
+#[derive(Default, Debug)]
+struct StoreState {
+    pending: HashMap<String, u64>,
+    generations: HashMap<String, u64>,
+    index: Option<Index>,
+}
+
+/// 每次启动回合时分配。检查与写文件在同一把锁内，旧回合不能覆盖新回合或复活已删会话。
+#[derive(Debug)]
+pub struct Turn {
+    id: String,
+    generation: u64,
+}
+
+impl Turn {
+    fn check(&self, state: &StoreState) -> Result<(), String> {
+        if state.generations.get(&self.id) == Some(&self.generation) {
+            Ok(())
+        } else {
+            Err("会话已删除或回合已过期".to_string())
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ConversationStore {
     root: PathBuf,
     counter: AtomicU64,
-    ops: Mutex<()>,
-    /// 已预分配但尚未产生任何消息的草稿会话（ID → 创建时间）；对齐 codex rollout
-    /// 延迟物化：不落盘、不进入列表，首次保存消息时才写出文件。
-    pending: Mutex<HashMap<String, u64>>,
+    state: Mutex<StoreState>,
 }
 
 impl ConversationStore {
@@ -75,31 +116,29 @@ impl ConversationStore {
         Ok(Self {
             root,
             counter: AtomicU64::new(0),
-            ops: Mutex::new(()),
-            pending: Mutex::new(HashMap::new()),
+            state: Mutex::new(StoreState::default()),
         })
     }
 
-    /// 生成新的会话 ID（尚未落盘，首次保存消息时才创建文件）。
-    pub fn new_conversation_id(&self) -> String {
-        loop {
-            let sequence = self.counter.fetch_add(1, Ordering::SeqCst);
-            let id = format!("conv_{}_{}", now_millis(), sequence);
-            if !self.path_for(&id).exists() {
-                return id;
-            }
-        }
+    fn lock(&self) -> std::sync::MutexGuard<'_, StoreState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
-    /// 预分配一个草稿会话：返回 ID 与空消息，不写盘、不出现在历史列表，
-    /// 直到第一条消息保存时才物化（对齐 codex `RolloutRecorder` 的延迟落盘）。
+    pub fn new_conversation_id(&self) -> String {
+        self.reserve().id
+    }
+
     pub fn reserve(&self) -> Conversation {
-        let id = self.new_conversation_id();
         let now = now_millis();
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(id.clone(), now);
+        let mut state = self.lock();
+        let id = loop {
+            let sequence = self.counter.fetch_add(1, Ordering::SeqCst);
+            let id = format!("conv_{now}_{sequence}");
+            if !self.path_for(&id).exists() {
+                break id;
+            }
+        };
+        state.pending.insert(id.clone(), now);
         Conversation {
             id,
             title: DEFAULT_TITLE.to_string(),
@@ -110,35 +149,75 @@ impl ConversationStore {
         }
     }
 
-    /// 某个 ID 是否为尚未物化的草稿会话。
     pub fn is_pending(&self, id: &str) -> bool {
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .contains_key(id)
+        self.lock().pending.contains_key(id)
+    }
+
+    fn index_path(&self) -> PathBuf {
+        self.root.join("summaries-v1.idx")
+    }
+
+    fn persist_index(&self, index: &Index) {
+        // 索引写入失败不能让已提交的会话变成失败，下次启动从原文件恢复。
+        let path = self.index_path();
+        if let Ok(bytes) = serde_json::to_vec(index) {
+            if write_atomic(&path, &bytes).is_ok() {
+                return;
+            }
+        }
+        let _ = fs::remove_file(path);
+    }
+
+    fn restore_index(&self) -> std::io::Result<Index> {
+        let mut cached: Index = fs::read(self.index_path())
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        let mut index = Index::new();
+        let mut changed = false;
+        for entry in fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            if path.extension().and_then(|v| v.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path
+                .file_stem()
+                .and_then(|v| v.to_str())
+                .filter(|id| is_valid_id(id))
+            else {
+                continue;
+            };
+            if let Some(entry) = cached
+                .remove(id)
+                .filter(|e| e.summary.id == id && e.matches(&path))
+            {
+                index.insert(id.to_owned(), entry);
+                continue;
+            }
+            changed = true;
+            if let Some(entry) = read_conversation_file(&path)
+                .filter(|c| c.id == id)
+                .and_then(|c| IndexEntry::from_file(&path, &c))
+            {
+                index.insert(id.to_owned(), entry);
+            }
+        }
+        if changed || !cached.is_empty() {
+            self.persist_index(&index);
+        }
+        Ok(index)
     }
 
     pub fn list(&self) -> Vec<ConversationSummary> {
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
-        let mut summaries = Vec::new();
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return summaries;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(conversation) = read_conversation_file(&path) else {
-                continue;
-            };
-            summaries.push(ConversationSummary {
-                id: conversation.id,
-                title: conversation.title,
-                updated_at_ms: conversation.updated_at_ms,
-                message_count: display_message_count(&conversation.messages),
-            });
+        let mut state = self.lock();
+        if state.index.is_none() {
+            state.index = self.restore_index().ok();
         }
+        let Some(index) = state.index.as_ref() else {
+            return Vec::new();
+        };
+        let mut summaries: Vec<_> = index.values().map(|entry| entry.summary.clone()).collect();
+        drop(state);
         summaries.sort_by(|left, right| {
             right
                 .updated_at_ms
@@ -152,98 +231,174 @@ impl ConversationStore {
         if !is_valid_id(id) {
             return None;
         }
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
-        read_conversation_file(&self.path_for(id)).map(Conversation::from)
+        let _guard = self.lock();
+        read_conversation_file(&self.path_for(id)).filter(|c| c.id == id)
     }
 
-    /// 用完整的会话消息替换保存（保留原创建时间，更新标题与更新时间）。
-    pub fn save_messages(&self, id: &str, messages: Vec<Message>) -> Result<Conversation, String> {
-        self.save_conversation(id, messages)
+    /// 加载历史和取得写入代次必须不可分割，避免读到旧历史后覆盖新的提交。
+    pub fn begin_turn(&self, id: &str) -> Option<(Turn, Vec<Message>)> {
+        if !is_valid_id(id) {
+            return None;
+        }
+        let mut state = self.lock();
+        let messages = if state.pending.contains_key(id) {
+            Vec::new()
+        } else {
+            read_conversation_file(&self.path_for(id))
+                .filter(|c| c.id == id)?
+                .messages
+        };
+        let generation = self.counter.fetch_add(1, Ordering::SeqCst);
+        state.generations.insert(id.to_owned(), generation);
+        Some((
+            Turn {
+                id: id.to_owned(),
+                generation,
+            },
+            messages,
+        ))
     }
 
-    fn save_conversation(&self, id: &str, messages: Vec<Message>) -> Result<Conversation, String> {
+    /// 运行时只提交已配对的工具组。序列化时借用快照，避免每次落盘深拷贝全部消息。
+    pub fn save_turn_snapshot(&self, turn: &Turn, messages: &[Message]) -> Result<(), String> {
+        let mut state = self.lock();
+        turn.check(&state)?;
+        self.save_locked(&mut state, &turn.id, messages).map(|_| ())
+    }
+
+    pub fn save_turn(
+        &self,
+        turn: &Turn,
+        mut messages: Vec<Message>,
+    ) -> Result<Conversation, String> {
+        let mut state = self.lock();
+        turn.check(&state)?;
+        agent_protocol::message::repair_tool_history(&mut messages);
+        self.save_locked(&mut state, &turn.id, messages)
+    }
+
+    /// 非会话任务的直接写入也只接受预分配或已落盘的 ID，不能绕过回合代次。
+    pub fn save_messages(
+        &self,
+        id: &str,
+        mut messages: Vec<Message>,
+    ) -> Result<Conversation, String> {
         if !is_valid_id(id) {
             return Err(format!("非法的会话 ID：{id}"));
         }
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = self.lock();
+        if state.generations.contains_key(id) {
+            return Err("请使用回合写入".to_string());
+        }
+        agent_protocol::message::repair_tool_history(&mut messages);
+        self.save_locked(&mut state, id, messages)
+    }
+
+    fn save_locked<M: AsRef<[Message]> + Serialize>(
+        &self,
+        state: &mut StoreState,
+        id: &str,
+        messages: M,
+    ) -> Result<Conversation<M>, String> {
         let path = self.path_for(id);
         let now = now_millis();
-        let existing = read_conversation_file(&path);
-        let created_at_ms = existing
-            .as_ref()
-            .map(|conversation| conversation.created_at_ms)
-            .or_else(|| {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .get(id)
-                    .copied()
-            })
-            .unwrap_or(now);
-        let context_usage = existing
-            .as_ref()
-            .map(|conversation| conversation.context_usage.clone())
-            .unwrap_or_default();
+        let (created_at_ms, context_usage) = if let Some(created) = state.pending.get(id) {
+            (*created, Vec::new())
+        } else {
+            // 此处只复用创建时间和用量事实，跳过旧消息的分配与修复。
+            let existing: Conversation<serde::de::IgnoredAny> = fs::read(&path)
+                .ok()
+                .and_then(|raw| {
+                    serde_json::from_slice::<Conversation<serde::de::IgnoredAny>>(&raw).ok()
+                })
+                .filter(|c| c.id == id)
+                .ok_or_else(|| format!("会话不存在或无法读取：{id}"))?;
+            (existing.created_at_ms, existing.context_usage)
+        };
         let conversation = Conversation {
             id: id.to_string(),
-            title: derive_title(&messages),
+            title: derive_title(messages.as_ref()),
             created_at_ms,
             updated_at_ms: now,
             messages,
             context_usage,
         };
-        let stored = StoredConversation {
-            id: conversation.id.clone(),
-            title: conversation.title.clone(),
-            created_at_ms: conversation.created_at_ms,
-            updated_at_ms: conversation.updated_at_ms,
-            messages: conversation.messages.clone(),
-            context_usage: conversation.context_usage.clone(),
-        };
-        write_stored(&path, &stored)?;
-        self.pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(id);
+        self.write_locked(state, &conversation)?;
+        state.pending.remove(id);
         Ok(conversation)
     }
 
-    /// 追加一条持久化的 context-usage 历史事实（对应 publishTurnUsageByCategory）。
+    fn write_locked(
+        &self,
+        state: &mut StoreState,
+        conversation: &Conversation<impl AsRef<[Message]> + Serialize>,
+    ) -> Result<(), String> {
+        let path = self.path_for(&conversation.id);
+        write_stored(&path, conversation)?;
+        if let Some(index) = &mut state.index {
+            if let Some(entry) = IndexEntry::from_file(&path, conversation) {
+                index.insert(conversation.id.clone(), entry);
+                self.persist_index(index);
+            } else {
+                state.index = None;
+                let _ = fs::remove_file(self.index_path());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn append_turn_usage(&self, turn: &Turn, fact: ContextUsageFact) -> Result<(), String> {
+        let mut state = self.lock();
+        turn.check(&state)?;
+        self.append_locked(&mut state, &turn.id, fact)
+    }
+
     pub fn append_context_usage(&self, id: &str, fact: ContextUsageFact) -> Result<(), String> {
         if !is_valid_id(id) {
             return Err(format!("非法的会话 ID：{id}"));
         }
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
-        let path = self.path_for(id);
-        let Some(mut stored) = read_conversation_file(&path) else {
-            return Err(format!("会话不存在：{id}"));
-        };
-        stored.context_usage.push(fact);
-        write_stored(&path, &stored)
+        let mut state = self.lock();
+        if state.generations.contains_key(id) {
+            return Err("请使用回合写入".to_string());
+        }
+        self.append_locked(&mut state, id, fact)
     }
 
-    /// 读取一个会话持久化的 context-usage 事实。
+    fn append_locked(
+        &self,
+        state: &mut StoreState,
+        id: &str,
+        fact: ContextUsageFact,
+    ) -> Result<(), String> {
+        let mut stored = read_conversation_file(&self.path_for(id))
+            .filter(|c| c.id == id)
+            .ok_or_else(|| format!("会话不存在：{id}"))?;
+        stored.context_usage.push(fact);
+        self.write_locked(state, &stored)
+    }
+
     pub fn load_context_usage(&self, id: &str) -> Option<Vec<ContextUsageFact>> {
-        if !is_valid_id(id) {
-            return None;
-        }
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
-        read_conversation_file(&self.path_for(id)).map(|stored| stored.context_usage)
+        self.load(id).map(|stored| stored.context_usage)
     }
 
     pub fn delete(&self, id: &str) -> bool {
         if !is_valid_id(id) {
             return false;
         }
-        let _guard = self.ops.lock().unwrap_or_else(|error| error.into_inner());
-        let was_pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(id)
-            .is_some();
-        let removed = fs::remove_file(self.path_for(id)).is_ok();
-        was_pending || removed
+        let mut state = self.lock();
+        if state.pending.remove(id).is_none() && fs::remove_file(self.path_for(id)).is_err() {
+            return false;
+        }
+        state.generations.remove(id);
+        if let Some(index) = &mut state.index {
+            if index.remove(id).is_some() {
+                self.persist_index(index);
+            }
+        } else {
+            // 首次访问列表前也不能把已删除会话的标题留在旧索引中。
+            let _ = fs::remove_file(self.index_path());
+        }
+        true
     }
 
     fn path_for(&self, id: &str) -> PathBuf {
@@ -251,20 +406,7 @@ impl ConversationStore {
     }
 }
 
-impl From<StoredConversation> for Conversation {
-    fn from(stored: StoredConversation) -> Self {
-        Self {
-            id: stored.id,
-            title: stored.title,
-            created_at_ms: stored.created_at_ms,
-            updated_at_ms: stored.updated_at_ms,
-            messages: stored.messages,
-            context_usage: stored.context_usage,
-        }
-    }
-}
-
-fn write_stored(path: &Path, stored: &StoredConversation) -> Result<(), String> {
+fn write_stored(path: &Path, stored: &Conversation<impl Serialize>) -> Result<(), String> {
     let encoded =
         serde_json::to_string(stored).map_err(|error| format!("序列化会话失败：{error}"))?;
     write_atomic(path, encoded.as_bytes())
@@ -301,9 +443,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-fn read_conversation_file(path: &Path) -> Option<StoredConversation> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<StoredConversation>(&raw).ok()
+fn read_conversation_file(path: &Path) -> Option<Conversation> {
+    let raw = fs::read(path).ok()?;
+    let mut stored: Conversation = serde_json::from_slice(&raw).ok()?;
+    agent_protocol::message::repair_tool_history(&mut stored.messages);
+    Some(stored)
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -519,6 +663,29 @@ mod tests {
             leftovers.is_empty(),
             "原子写入后不得残留临时文件：{leftovers:?}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_conversation_invalidates_old_turn_writes() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.reserve().id;
+        let (first_turn, _) = store.begin_turn(&id).expect("预分配会话应能开始回合");
+        store
+            .save_turn(&first_turn, vec![Message::user("第一轮")])
+            .unwrap();
+
+        let (stale_turn, history) = store.begin_turn(&id).expect("已保存会话应能恢复");
+        assert_eq!(history.len(), 1);
+        assert!(store.delete(&id));
+        assert!(
+            store
+                .save_turn(&stale_turn, vec![Message::user("迟到写入")])
+                .is_err(),
+            "删除后旧回合不能重新写入会话"
+        );
+        assert!(store.load(&id).is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

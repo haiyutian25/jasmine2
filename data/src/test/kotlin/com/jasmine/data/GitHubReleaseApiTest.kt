@@ -19,10 +19,22 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 
 /** GitHub Releases 的两个入口：正常解析、限流回退到信息流、仓库还没有发布。 */
 class GitHubReleaseApiTest {
     private val server = MockWebServer()
+
+    private class MutableClock(private var nowMillis: Long) : Clock() {
+        override fun getZone(): ZoneId = ZoneId.of("UTC")
+        override fun withZone(zone: ZoneId): Clock = this
+        override fun instant(): Instant = Instant.ofEpochMilli(nowMillis)
+        fun advanceTo(millis: Long) {
+            nowMillis = millis
+        }
+    }
 
     @Before
     fun startServer() {
@@ -34,19 +46,23 @@ class GitHubReleaseApiTest {
         server.close()
     }
 
-    private fun kotlinx.coroutines.test.TestScope.api(): GitHubReleaseApiImpl =
+    private fun kotlinx.coroutines.test.TestScope.api(
+        endpoints: GitHubReleaseEndpoints = GitHubReleaseEndpoints(
+            apiUrl = server.url("/releases/latest").toString(),
+            feedUrl = server.url("/releases.atom").toString(),
+        ),
+        clock: Clock = Clock.systemUTC(),
+    ): GitHubReleaseApiImpl =
         GitHubReleaseApiImpl(
             client = OkHttpClient(),
             ioDispatcher = StandardTestDispatcher(testScheduler),
-            endpoints = GitHubReleaseEndpoints(
-                apiUrl = server.url("/releases/latest").toString(),
-                feedUrl = server.url("/releases.atom").toString(),
-            ),
+            endpoints = endpoints,
             json = Json { ignoreUnknownKeys = true },
             errorMapper = RemoteErrorMapper(object : Logger {
                 override fun warn(message: String) = Unit
                 override fun error(message: String, throwable: Throwable?) = Unit
             }),
+            clock = clock,
         )
 
     private val releaseJson = """
@@ -72,6 +88,40 @@ class GitHubReleaseApiTest {
         assertTrue(release?.pageUrl?.endsWith("/releases/tag/v1.2.0") == true)
         // 请求带 User-Agent，GitHub 没有它直接 403
         assertEquals("Jasmine/1.0.0", server.takeRequest().headers["User-Agent"])
+    }
+
+    @Test
+    fun apiSelectsExactAssetForFirstSupportedAbiAndTag() = runTest {
+        server.enqueue(
+            MockResponse.Builder()
+                .body(
+                    """
+                    {
+                      "tag_name": "v1.6.0",
+                      "assets": [
+                        {"name": "Jasmine-arm64-v1.5.0.apk", "browser_download_url": "old", "size": 1},
+                        {"name": "Jasmine-arm64-v1.6.0-debug.apk", "browser_download_url": "debug", "size": 2},
+                        {"name": "Jasmine-arm64-v1.6.0.apk", "browser_download_url": "arm64", "size": 3},
+                        {"name": "Jasmine-x86-v1.6.0.apk", "browser_download_url": "x86", "size": 4}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                .build(),
+        )
+
+        val release = (
+            api(
+                endpoints = GitHubReleaseEndpoints(
+                    apiUrl = server.url("/releases/latest").toString(),
+                    feedUrl = server.url("/releases.atom").toString(),
+                    supportedAbis = listOf("x86", "arm64-v8a"),
+                ),
+            ).latestRelease("1.0.0") as AppResult.Success
+            ).data
+
+        assertEquals("x86", release?.apkUrl)
+        assertEquals(4L, release?.apkSizeBytes)
     }
 
     @Test
@@ -206,6 +256,34 @@ class GitHubReleaseApiTest {
     }
 
     @Test
+    fun apiIsRetriedAfterInjectedRateLimitResetTime() = runTest {
+        val clock = MutableClock(1_000)
+        server.enqueue(
+            MockResponse.Builder()
+                .code(403)
+                .addHeader("X-RateLimit-Remaining", "0")
+                .addHeader("X-RateLimit-Reset", "2")
+                .build(),
+        )
+        server.enqueue(
+            MockResponse.Builder()
+                .body("""<feed><entry><link rel="alternate" href="https://github.com/haiyutian25/jasmine2/releases/tag/v1.7.0"/></entry></feed>""")
+                .build(),
+        )
+        server.enqueue(MockResponse.Builder().body(releaseJson).build())
+        val api = api(clock = clock)
+
+        api.latestRelease("1.0.0")
+        clock.advanceTo(2_000)
+        val result = api.latestRelease("1.0.0")
+
+        assertEquals("v1.2.0", (result as AppResult.Success).data?.tagName)
+        assertEquals("/releases/latest", server.takeRequest().target)
+        assertEquals("/releases.atom", server.takeRequest().target)
+        assertEquals("/releases/latest", server.takeRequest().target)
+    }
+
+    @Test
     fun feedCarriesADerivableApkUrl() = runTest {
         server.enqueue(MockResponse.Builder().code(403).build())
         server.enqueue(
@@ -228,6 +306,33 @@ class GitHubReleaseApiTest {
         // 走 feed 也拿得到安装包：按发布工作流的固定命名拼出来
         assertEquals(
             "https://github.com/haiyutian25/jasmine2/releases/download/v1.5.0/Jasmine-arm64-v1.5.0.apk",
+            release?.apkUrl,
+        )
+    }
+
+    @Test
+    fun feedDerivesAssetForNonArm64Device() = runTest {
+        server.enqueue(MockResponse.Builder().code(403).build())
+        server.enqueue(
+            MockResponse.Builder()
+                .body(
+                    """<feed><entry><link rel="alternate" href="https://github.com/haiyutian25/jasmine2/releases/tag/v1.8.0"/></entry></feed>""",
+                )
+                .build(),
+        )
+
+        val release = (
+            api(
+                endpoints = GitHubReleaseEndpoints(
+                    apiUrl = server.url("/releases/latest").toString(),
+                    feedUrl = server.url("/releases.atom").toString(),
+                    supportedAbis = listOf("x86_64"),
+                ),
+            ).latestRelease("1.0.0") as AppResult.Success
+            ).data
+
+        assertEquals(
+            "https://github.com/haiyutian25/jasmine2/releases/download/v1.8.0/Jasmine-x86_64-v1.8.0.apk",
             release?.apkUrl,
         )
     }

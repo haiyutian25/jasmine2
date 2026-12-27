@@ -40,6 +40,12 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
+/** 保留用户原文，附件标签只作为消息内容发送。 */
+internal fun composerMessage(input: String, attachments: List<String>): String {
+    val files = attachments.joinToString(" ") { "[$it]" }
+    return listOf(files, input.trim()).filter { it.isNotBlank() }.joinToString("\n")
+}
+
 @HiltViewModel
 internal class HomeViewModel @Inject constructor(
     private val uiPreferencesRepository: UiPreferencesRepository,
@@ -65,6 +71,9 @@ internal class HomeViewModel @Inject constructor(
     private var crashExportJob: Job? = null
     private var logExportJob: Job? = null
     private var conversationLoadJob: Job? = null
+    private var conversationListJob: Job? = null
+    private var conversationListGeneration = 0L
+    private val deletingConversations = mutableSetOf<String>()
     private var chatJob: Job? = null
     private var activeAssistantId: Long? = null
     private var reasoningMessageId: Long? = null
@@ -79,7 +88,7 @@ internal class HomeViewModel @Inject constructor(
         checkForUpdateUseCase.clearDownloadedApks()
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
         dispatch(HomeMutation.ModelProfilesLoaded(agentChatRepository.listModelProfiles()))
-        dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
+        refreshConversations()
         dispatch(HomeMutation.CrashReportsLoaded(crashLogRepository.listCrashes()))
         dispatch(HomeMutation.AppLogsLoaded(appLogRepository.listLogFiles(), appLogRepository.engineInfo()))
         // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
@@ -142,22 +151,21 @@ internal class HomeViewModel @Inject constructor(
     private fun sendMessage() {
         val state = uiState.value
         if (state.isLoadingConversation) return
-        val text = state.input.trim()
-        val attachments = state.attachments
-        if ((text.isEmpty() && attachments.isEmpty()) || state.isSending) return
-        val files = attachments.joinToString(" ") { "[$it]" }
-        val fullMessage = listOf(files, text).filter { it.isNotBlank() }.joinToString("\n")
-        startSending(fullMessage)
+        val message = composerMessage(state.input, state.attachments)
+        if (message.isEmpty() || state.isSending) return
+        startSending(message, SendSource.COMPOSER)
     }
 
-    /** 动态 UI 动作发起的下一轮消息：不依赖输入框内容，直接以动作文本发送。 */
+    /** 组件动作发起的下一轮消息：不依赖输入框内容，直接以动作文本发送。 */
     private fun sendPrompt(text: String) {
         val message = text.trim()
         if (message.isEmpty() || uiState.value.isSending || uiState.value.isLoadingConversation) return
-        startSending(message)
+        startSending(message, SendSource.COMPONENT_ACTION)
     }
 
-    private fun startSending(fullMessage: String) {
+    private fun startSending(message: String, source: SendSource) {
+        val conversationId = currentConversationId
+        if (conversationId in deletingConversations) return
         val state = uiState.value
         val config = state.config
         if (config.baseUrl.isBlank() || config.model.isBlank() || config.apiKey.isBlank()) {
@@ -171,13 +179,14 @@ internal class HomeViewModel @Inject constructor(
         }
         val userId = messageIds.getAndIncrement()
         val assistantId = messageIds.getAndIncrement()
-        dispatch(HomeMutation.ChatSendStarted(userId, assistantId, fullMessage))
+        dispatch(HomeMutation.ChatSendStarted(userId, assistantId, message, source))
         activeAssistantId = assistantId
         reasoningMessageId = null
         reasoningStartedAt = null
         chatJob = viewModelScope.launch {
             try {
-                agentChatRepository.stream(currentConversationId, fullMessage, config).collect { event ->
+                agentChatRepository.stream(conversationId, message, config).collect { event ->
+                    if (activeAssistantId != assistantId) return@collect
                     when (event) {
                         is ChatStreamEvent.ConversationStarted -> {
                             if (currentConversationId != null && currentConversationId != event.id) {
@@ -201,39 +210,43 @@ internal class HomeViewModel @Inject constructor(
                         }
                         is ChatStreamEvent.ToolCall -> {
                             finishReasoning(assistantId)
-                            dispatch(HomeMutation.ChatToolStarted(assistantId, event.name, event.arguments))
+                            dispatch(
+                                HomeMutation.ChatToolStarted(assistantId, event.callId, event.name, event.arguments),
+                            )
                         }
                         is ChatStreamEvent.ToolResult -> dispatch(
                             HomeMutation.ChatToolFinished(
                                 assistantId,
-                                event.name,
+                                event.callId,
                                 event.output,
                                 event.truncated,
                                 event.isError,
                             ),
                         )
-                        is ChatStreamEvent.Failed -> {
-                            finishReasoning(assistantId)
-                            dispatch(HomeMutation.ChatFailed(assistantId, event.message))
-                            refreshConversations()
-                        }
-                        ChatStreamEvent.Completed -> {
-                            finishReasoning(assistantId)
-                            dispatch(HomeMutation.ChatCompleted(assistantId))
-                            refreshConversations()
-                        }
+                        is ChatStreamEvent.Failed -> finishTurn(assistantId, event.message)
+                        ChatStreamEvent.Completed -> finishTurn(assistantId)
                     }
                 }
+                // 即便底层流在未发出终态的情况下关闭，也要收起进行中的卡片。
+                finishTurn(assistantId, "对话流意外结束")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 logger.error("Chat stream failed", error)
-                dispatch(HomeMutation.ChatFailed(assistantId, error.message ?: "对话失败"))
-                refreshConversations()
-            } finally {
-                if (activeAssistantId == assistantId) activeAssistantId = null
+                finishTurn(assistantId, error.message ?: "对话失败")
             }
         }
+    }
+
+    private fun finishTurn(assistantId: Long, failure: String? = null) {
+        if (activeAssistantId != assistantId) return
+        activeAssistantId = null
+        finishReasoning(assistantId)
+        dispatch(
+            if (failure == null) HomeMutation.ChatCompleted(assistantId)
+            else HomeMutation.ChatFailed(assistantId, failure),
+        )
+        refreshConversations()
     }
 
     /** 思考结束（开始正文、工具调用或流结束）时记录耗时秒数。 */
@@ -246,40 +259,28 @@ internal class HomeViewModel @Inject constructor(
         dispatch(HomeMutation.ChatReasoningFinished(assistantId, seconds))
     }
 
-    private fun cancelGeneration() {
-        if (!uiState.value.isSending) return
+    private fun cancelGeneration(refresh: Boolean = true) {
+        val assistantId = activeAssistantId ?: return
+        activeAssistantId = null
         agentChatRepository.cancel()
         chatJob?.cancel()
         chatJob = null
-        activeAssistantId?.let { id ->
-            dispatch(HomeMutation.ChatReasoningFinished(id, 1))
-            dispatch(HomeMutation.ChatCancelled(id))
-        }
-        activeAssistantId = null
-        reasoningMessageId = null
-        reasoningStartedAt = null
-        refreshConversations()
+        finishReasoning(assistantId)
+        dispatch(HomeMutation.ChatCancelled(assistantId))
+        if (refresh) refreshConversations()
     }
 
-    /** 新对话：停止进行中的生成，由 Rust 立即创建并落盘空会话（对齐 codex thread/start）。 */
+    /** 空草稿不占用历史 ID，首条消息发送时在 IO 线程预分配。 */
     private fun newConversation() {
         conversationLoadJob?.cancel()
-        if (uiState.value.isSending) {
-            cancelGeneration()
-        }
-        activeAssistantId = null
-        reasoningMessageId = null
-        reasoningStartedAt = null
-        val conversation = agentChatRepository.createConversation()
-        currentConversationId = conversation?.id
-        logger.info("New conversation created: {}", conversation?.id ?: "none")
+        cancelGeneration()
+        currentConversationId = null
         dispatch(HomeMutation.ConversationCleared)
-        dispatch(HomeMutation.ContextUsageUpdated(null))
-        refreshConversations()
     }
 
     /** 打开一条历史会话：先切到聊天页显示加载中，再在后台恢复消息，避免侧边栏卡住。 */
     private fun openConversation(id: String) {
+        if (id in deletingConversations) return
         if (uiState.value.isSending) {
             cancelGeneration()
         }
@@ -317,10 +318,14 @@ internal class HomeViewModel @Inject constructor(
                             content = turn.content,
                             toolCards = turn.toolCalls.map { tool ->
                                 ChatToolCardUi(
-                                    title = if (tool.isError) "工具 · ${tool.name}（失败）" else "工具 · ${tool.name}",
+                                    callId = tool.callId,
+                                    name = tool.name,
                                     detail = tool.output?.takeIf { it.isNotBlank() } ?: tool.arguments,
-                                    isRunning = false,
-                                    isError = tool.isError,
+                                    status = when {
+                                        tool.isError -> ToolStatus.FAILED
+                                        tool.output == null -> ToolStatus.INCOMPLETE
+                                        else -> ToolStatus.SUCCEEDED
+                                    },
                                 )
                             },
                         )
@@ -332,28 +337,48 @@ internal class HomeViewModel @Inject constructor(
     }
 
     private fun deleteConversation(id: String) {
-        val wasCurrent = currentConversationId == id
-        if (wasCurrent) {
+        if (!deletingConversations.add(id)) return
+        conversationListGeneration += 1
+        if (currentConversationId == id) {
             conversationLoadJob?.cancel()
-            if (uiState.value.isSending) {
-                cancelGeneration()
-            }
+            cancelGeneration(refresh = false)
         }
-        agentChatRepository.deleteConversation(id)
-        refreshConversations()
-        if (wasCurrent) {
-            currentConversationId = null
-            activeAssistantId = null
-            reasoningMessageId = null
-            reasoningStartedAt = null
-            dispatch(HomeMutation.ConversationCleared)
-            dispatch(HomeMutation.ContextUsageUpdated(null))
+        viewModelScope.launch {
+            try {
+                val deleted = withContext(ioDispatcher) { agentChatRepository.deleteConversation(id) }
+                if (!deleted) {
+                    enqueueEffect(
+                        key = "home.conversation.deleteFailed",
+                        effect = HomeUiEffect.ShowMessage(com.jasmine.core.ui.UiText.RawString("删除对话失败")),
+                    )
+                    return@launch
+                }
+                if (currentConversationId == id) {
+                    conversationLoadJob?.cancel()
+                    currentConversationId = null
+                    dispatch(HomeMutation.ConversationCleared)
+                }
+                dispatch(HomeMutation.ConversationDeleted(id))
+                refreshConversations()
+            } finally {
+                deletingConversations.remove(id)
+            }
         }
     }
 
-    /** 历史列表始终来自 Rust 会话存储。 */
+    /** 仅最近一次读取可更新列表，避免慢查询在删除后把旧摘要放回侧栏。 */
     private fun refreshConversations() {
-        dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
+        conversationListJob?.cancel()
+        val generation = ++conversationListGeneration
+        conversationListJob = viewModelScope.launch {
+            val conversations = withContext(ioDispatcher) { agentChatRepository.listConversations() }
+            if (generation != conversationListGeneration) return@launch
+            dispatch(
+                HomeMutation.ConversationsLoaded(
+                    conversations.filterNot { it.id in deletingConversations },
+                ),
+            )
+        }
     }
 
     /** 供应商设置页按当前协议/端点/模型查询 Rust 思考强度档位表。 */

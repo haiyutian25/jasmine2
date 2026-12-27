@@ -52,10 +52,10 @@ class HomeReducerTest {
             HomeMutation.ChatSendStarted(userId = 1, assistantId = 2, text = "你好"),
         )
         assertTrue(state.attachments.isEmpty())
-        state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "echo", "{}"))
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "call_1", "echo", "{}"))
         assertEquals(1, state.messages.last().toolCards.size)
         assertTrue(state.messages.last().toolCards.last().isRunning)
-        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "echo", "ok", false, false))
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_1", "ok", false, false))
         assertEquals("工具 · echo", state.messages.last().toolCards.last().title)
         assertFalse(state.messages.last().toolCards.last().isRunning)
     }
@@ -164,5 +164,57 @@ class HomeReducerTest {
         )
         assertFalse(state.isLoadingConversation)
         assertEquals(1, state.messages.size)
+    }
+
+    @Test
+    fun sameNameCallsMatchIdsRegardlessOfResultOrder() {
+        for (order in listOf(listOf("a", "b"), listOf("b", "a"))) {
+            var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
+            for (id in listOf("a", "b")) {
+                state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, id, "echo", "in-$id"))
+            }
+            for (id in order) {
+                state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, id, "out-$id", false, false))
+            }
+            for (id in listOf("missing", "a")) {
+                state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, id, "late", false, false))
+            }
+            val cards = state.messages.last().toolCards
+            assertEquals(listOf("out-a", "out-b"), cards.map { it.detail })
+            assertTrue(cards.all { it.status == ToolStatus.SUCCEEDED })
+        }
+    }
+
+    @Test
+    fun allTerminalEventsClosePendingCardsAndLeaveCompletedOnesAlone() {
+        val cases = listOf(
+            HomeMutation.ChatFailed(2, "E_TOOL_NOT_FOUND") to ToolStatus.FAILED,
+            HomeMutation.ChatCompleted(2) to ToolStatus.INCOMPLETE,
+            HomeMutation.ChatCancelled(2) to ToolStatus.CANCELLED,
+        )
+        for ((event, status) in cases) {
+            var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
+            state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "a", "echo", "one"))
+            state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "b", "echo", "two"))
+            state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "a", "ok", false, false))
+            state = HomeReducer.reduce(state, event)
+            assertFalse(state.isSending)
+            val message = state.messages.last()
+            assertFalse(message.isStreaming)
+            assertEquals(listOf(ToolStatus.SUCCEEDED, status), message.toolCards.map { it.status })
+            assertEquals((event as? HomeMutation.ChatFailed)?.message, message.error)
+            val next = HomeReducer.reduce(state, HomeMutation.ChatSendStarted(3, 4, "next"))
+            assertEquals(next, HomeReducer.reduce(next, HomeMutation.ChatCompleted(2)))
+        }
+    }
+
+    @Test
+    fun openUiPromptPreservesDraftAndAttachments() {
+        val draft = HomeUiState(input = "尚未发送", attachments = listOf("照片"))
+        val sent = HomeReducer.reduce(draft, HomeMutation.ChatSendStarted(1, 2, "表单", SendSource.COMPONENT_ACTION))
+        assertEquals("表单", sent.messages.first().content)
+        assertEquals(draft.input, sent.input)
+        assertEquals(draft.attachments, sent.attachments)
+        assertTrue(sent.isSending)
     }
 }
