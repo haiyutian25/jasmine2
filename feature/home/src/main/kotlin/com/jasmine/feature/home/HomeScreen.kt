@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -260,6 +261,7 @@ internal fun HomeScreen(
                     onDownloadUpdate = { viewModel.onEvent(HomeUiEvent.DownloadUpdate) },
                     onCancelUpdateDownload = { viewModel.onEvent(HomeUiEvent.CancelUpdateDownload) },
                     onInstallUpdate = { path -> viewModel.onEvent(HomeUiEvent.InstallUpdate(path)) },
+                    onExportCrashLogs = { viewModel.onEvent(HomeUiEvent.ExportCrashLogs) },
                     onDismissError = { viewModel.onEvent(HomeUiEvent.DismissError) },
                     onRecoverBlockedActions = { viewModel.onEvent(HomeUiEvent.RecoverBlockedActions) },
                 )
@@ -367,6 +369,15 @@ internal fun HomeScreen(
                     },
                 )
             }
+
+            // 全局提示条：放在根层最上方，聊天页与设置页的 ShowMessage 效果都能被看到。
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 96.dp),
+            )
         }
     }
 }

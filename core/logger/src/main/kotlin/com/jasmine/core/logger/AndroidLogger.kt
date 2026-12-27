@@ -30,12 +30,18 @@ class AndroidLogger @Inject constructor() : Logger {
         }
     }
 
+    override fun flush() {
+        runCatching { bq.log.force_flush_all_logs() }
+    }
+
     private fun sanitize(input: String): String = input
         .replace(Regex("(?i)(bearer\\s+)[a-z0-9._~+/=-]+"), "$1[REDACTED]")
         .replace(Regex("(?i)(token|password|authorization)=([^&\\s]+)"), "$1=[REDACTED]")
         .replace(Regex("\\b\\d{11,19}\\b"), "[REDACTED_NUMBER]")
 
     private fun createBqLog(): bq.log? = runCatching {
+        // 原生信号崩溃时尽量把缓冲日志刷盘，配合 log.recovery 下次启动恢复
+        bq.log.enable_auto_crash_handle()
         bq.log.create_log(LOG_NAME, LOG_CONFIG).takeIf { it.is_valid }
     }.getOrNull()
 

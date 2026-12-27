@@ -57,6 +57,19 @@
     <string name="settings_nav_spring">圆形指示器</string>
     <string name="settings_nav_liquid">液体凸起</string>
     <string name="settings_nav_spring_desc">选中项由圆形高亮弹簧式移动，视觉更稳（默认）</string>
+    <string name="settings_crash_logs">崩溃日志</string>
+    <string name="settings_crash_logs_empty">无</string>
+    <string name="settings_crash_logs_count">%1$d 条</string>
+    <string name="settings_crash_logs_desc">应用异常退出时会自动记录堆栈和运行环境，导出的文件会保存到手机下载目录。</string>
+    <string name="settings_crash_logs_export">一键导出到下载目录</string>
+    <string name="settings_crash_logs_empty_state">暂无崩溃记录</string>
+    <string name="settings_crash_logs_empty_hint">如果应用再次异常退出，重新打开后这里会显示崩溃信息。</string>
+    <string name="settings_crash_logs_permission_denied">需要存储权限才能导出到下载目录</string>
+    <string name="settings_crash_logs_time">时间：%1$s</string>
+    <string name="settings_crash_logs_thread">线程：%1$s</string>
+    <string name="settings_crash_logs_unknown_type">未知异常</string>
+    <string name="settings_crash_logs_expand">展开堆栈</string>
+    <string name="settings_crash_logs_collapse">收起堆栈</string>
     <string name="settings_nav_liquid_desc">选中项由液体拉伸的凸起标记，更活泼</string>
 
     <!-- 棋盘页 -->

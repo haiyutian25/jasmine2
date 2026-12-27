@@ -133,6 +133,7 @@ internal object HomeReducer {
             updateInstall = UpdateInstallUi.Failed(mutation.error),
         )
         HomeMutation.UpdateDownloadCancelled -> state.copy(updateInstall = UpdateInstallUi.Idle)
+        is HomeMutation.CrashReportsLoaded -> state.copy(crashReports = mutation.reports)
         HomeMutation.SettingsOpened -> state.copy(isSettingsOpen = true)
         HomeMutation.SettingsDismissed -> state.copy(isSettingsOpen = false)
         HomeMutation.ErrorCleared -> state.copy(error = null)

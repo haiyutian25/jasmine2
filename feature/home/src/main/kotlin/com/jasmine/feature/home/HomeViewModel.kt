@@ -21,6 +21,7 @@ import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.NavigationStyle
 import com.jasmine.domain.repository.AgentChatRepository
 import com.jasmine.domain.repository.AppLanguageRepository
+import com.jasmine.domain.repository.CrashLogRepository
 import com.jasmine.domain.repository.UiPreferencesRepository
 import com.jasmine.domain.usecase.CheckForUpdateUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,6 +42,7 @@ internal class HomeViewModel @Inject constructor(
     private val appLanguageRepository: AppLanguageRepository,
     private val checkForUpdateUseCase: CheckForUpdateUseCase,
     private val agentChatRepository: AgentChatRepository,
+    private val crashLogRepository: CrashLogRepository,
     private val logger: Logger,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
@@ -54,6 +56,7 @@ internal class HomeViewModel @Inject constructor(
     private val messageIds = AtomicLong()
     private var updateJob: Job? = null
     private var downloadJob: Job? = null
+    private var crashExportJob: Job? = null
     private var chatJob: Job? = null
     private var activeAssistantId: Long? = null
     private var reasoningMessageId: Long? = null
@@ -69,6 +72,7 @@ internal class HomeViewModel @Inject constructor(
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
         dispatch(HomeMutation.ModelProfilesLoaded(agentChatRepository.listModelProfiles()))
         dispatch(HomeMutation.ConversationsLoaded(agentChatRepository.listConversations()))
+        dispatch(HomeMutation.CrashReportsLoaded(crashLogRepository.listCrashes()))
         // 语言由系统按应用保存，没有 Flow：启动时读一次，切换时 Activity 会重建
         dispatch(HomeMutation.AppLanguageLoaded(appLanguageRepository.current()))
         viewModelScope.launch {
@@ -113,6 +117,7 @@ internal class HomeViewModel @Inject constructor(
             HomeUiEvent.DownloadUpdate -> downloadUpdate()
             HomeUiEvent.CancelUpdateDownload -> cancelDownload()
             is HomeUiEvent.InstallUpdate -> installUpdate(event.path)
+            HomeUiEvent.ExportCrashLogs -> exportCrashLogs()
             HomeUiEvent.DismissError -> dispatch(HomeMutation.ErrorCleared)
             HomeUiEvent.RecoverBlockedActions -> dispatch(HomeMutation.BlockedActionsRecovered)
             is HomeUiEvent.EffectHandleFailed -> logger.warn(
@@ -471,6 +476,25 @@ internal class HomeViewModel @Inject constructor(
 
     private fun installUpdate(path: String) {
         pendingInstall.value = path
+    }
+
+    /** 把崩溃记录合并导出到手机下载目录，结果用提示条告知文件名或失败原因。 */
+    private fun exportCrashLogs() {
+        if (crashExportJob?.isActive == true) return
+        crashExportJob = viewModelScope.launch {
+            when (val result = crashLogRepository.exportCrashes()) {
+                is AppResult.Success -> enqueueEffect(
+                    key = "home.crashLogs.exported",
+                    effect = HomeUiEffect.ShowMessage(
+                        com.jasmine.core.ui.UiText.RawString("已导出到下载目录：${result.data}"),
+                    ),
+                )
+                is AppResult.Failure -> enqueueEffect(
+                    key = "home.crashLogs.exportFailed",
+                    effect = HomeUiEffect.ShowMessage(result.error.toHomeUiText()),
+                )
+            }
+        }
     }
 
     fun onInstallHandled() {

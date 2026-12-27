@@ -117,6 +117,7 @@ internal enum class SettingsPage {
     MODEL_PROVIDER,
     UPDATE,
     ABOUT,
+    CRASH_LOG,
 }
 
 /**
@@ -138,6 +139,7 @@ internal fun SettingsRoute(
     onInstallUpdate: (String) -> Unit,
     onSaveModelProfile: (ChatModelProfile, String?) -> Unit,
     onDeleteModelProfile: (String) -> Unit,
+    onExportCrashLogs: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
     // 子页面回菜单，菜单退出设置；系统返回键与悬浮按钮走同一条路径。
@@ -162,6 +164,7 @@ internal fun SettingsRoute(
                         onOpenModelProvider = { page = SettingsPage.MODEL_PROVIDER },
                         onOpenUpdate = { page = SettingsPage.UPDATE },
                         onOpenAbout = { page = SettingsPage.ABOUT },
+                        onOpenCrashLog = { page = SettingsPage.CRASH_LOG },
                     )
 
                     SettingsPage.LANGUAGE -> LanguagePage(
@@ -197,6 +200,11 @@ internal fun SettingsRoute(
                         currentVersion = state.currentVersion,
                         check = state.updateCheck,
                         onOpenUpdate = { page = SettingsPage.UPDATE },
+                    )
+
+                    SettingsPage.CRASH_LOG -> CrashLogPage(
+                        reports = state.crashReports,
+                        onExport = onExportCrashLogs,
                     )
                 }
             }
@@ -234,6 +242,7 @@ private fun SettingsMenuPage(
     onOpenModelProvider: () -> Unit,
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenCrashLog: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -293,6 +302,17 @@ private fun SettingsMenuPage(
                     title = stringResource(R.string.settings_update),
                     trailing = state.currentVersion.ifBlank { "—" },
                     onClick = onOpenUpdate,
+                )
+                SettingsGroupDivider()
+                SettingsMenuRow(
+                    icon = LucideR.drawable.lucide_ic_triangle_alert,
+                    title = stringResource(R.string.settings_crash_logs),
+                    trailing = if (state.crashReports.isEmpty()) {
+                        stringResource(R.string.settings_crash_logs_empty)
+                    } else {
+                        stringResource(R.string.settings_crash_logs_count, state.crashReports.size)
+                    },
+                    onClick = onOpenCrashLog,
                 )
                 SettingsGroupDivider()
                 SettingsMenuRow(

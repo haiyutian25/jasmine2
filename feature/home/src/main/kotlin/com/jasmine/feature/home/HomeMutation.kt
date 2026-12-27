@@ -9,6 +9,7 @@ import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.CrashReport
 import com.jasmine.domain.model.NavigationStyle
 
 internal sealed interface HomeMutation {
@@ -52,6 +53,7 @@ internal sealed interface HomeMutation {
     data class UpdateDownloadSucceeded(val path: String) : HomeMutation
     data class UpdateDownloadFailed(val error: AppError) : HomeMutation
     data object UpdateDownloadCancelled : HomeMutation
+    data class CrashReportsLoaded(val reports: List<CrashReport>) : HomeMutation
     data object SettingsOpened : HomeMutation
     data object SettingsDismissed : HomeMutation
     data object ErrorCleared : HomeMutation

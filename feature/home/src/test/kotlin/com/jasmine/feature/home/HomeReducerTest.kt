@@ -5,6 +5,7 @@ import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.CrashReport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -112,5 +113,21 @@ class HomeReducerTest {
         assertEquals(usage, state.contextUsage)
         state = HomeReducer.reduce(state, HomeMutation.ConversationCleared)
         assertTrue(state.messages.isEmpty())
+    }
+
+    @Test
+    fun crashReportsAreStoredFromMutation() {
+        val report = CrashReport(
+            id = "crash_1",
+            occurredAt = 1_700_000_000_000,
+            threadName = "main",
+            exceptionType = "java.lang.IllegalStateException",
+            message = "boom",
+            stackTrace = "java.lang.IllegalStateException: boom",
+            appVersion = "1.0",
+            device = "Test Device",
+        )
+        val state = HomeReducer.reduce(HomeUiState(), HomeMutation.CrashReportsLoaded(listOf(report)))
+        assertEquals(listOf(report), state.crashReports)
     }
 }

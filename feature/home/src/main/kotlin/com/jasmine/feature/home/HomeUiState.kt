@@ -12,6 +12,7 @@ import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.CrashReport
 import com.jasmine.domain.model.NavigationStyle
 
 /** 一次工具调用/结果卡片在界面上的状态。 */
@@ -58,6 +59,8 @@ internal data class HomeUiState(
     val currentVersion: String = "",
     val updateCheck: UpdateCheckUi = UpdateCheckUi.Idle,
     val updateInstall: UpdateInstallUi = UpdateInstallUi.Idle,
+    /** 自动采集到的崩溃记录，按时间倒序。 */
+    val crashReports: List<CrashReport> = emptyList(),
     val error: AppError? = null,
     val pendingEffects: List<PendingEffect<HomeUiEffect>> = emptyList(),
     val blockedActions: List<PendingEffect<HomeUiEffect>> = emptyList(),
@@ -114,6 +117,8 @@ internal sealed interface HomeUiEvent {
     /** 取消正在进行的下载；半截文件由下载器一并删掉。 */
     data object CancelUpdateDownload : HomeUiEvent
     data class InstallUpdate(val path: String) : HomeUiEvent
+    /** 把崩溃记录导出到手机下载目录。 */
+    data object ExportCrashLogs : HomeUiEvent
     data object DismissError : HomeUiEvent
     data object RecoverBlockedActions : HomeUiEvent
     data class EffectHandleFailed(val id: Long, val failure: EffectHandleFailure) : HomeUiEvent

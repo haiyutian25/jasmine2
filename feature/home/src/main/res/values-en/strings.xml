@@ -58,6 +58,19 @@
     <string name="settings_nav_liquid">Liquid bump</string>
     <string name="settings_nav_spring_desc">A round highlight springs to the selected tab (default)</string>
     <string name="settings_nav_liquid_desc">A liquid bump stretches towards the selected tab</string>
+    <string name="settings_crash_logs">Crash logs</string>
+    <string name="settings_crash_logs_empty">None</string>
+    <string name="settings_crash_logs_count">%1$d</string>
+    <string name="settings_crash_logs_desc">Stack traces and device details are recorded automatically on crash; exports are saved to your Downloads folder.</string>
+    <string name="settings_crash_logs_export">Export to Downloads</string>
+    <string name="settings_crash_logs_empty_state">No crash records yet</string>
+    <string name="settings_crash_logs_empty_hint">If the app crashes again, the report will appear here after restart.</string>
+    <string name="settings_crash_logs_permission_denied">Storage permission is required to export to Downloads</string>
+    <string name="settings_crash_logs_time">Time: %1$s</string>
+    <string name="settings_crash_logs_thread">Thread: %1$s</string>
+    <string name="settings_crash_logs_unknown_type">Unknown exception</string>
+    <string name="settings_crash_logs_expand">Show stack trace</string>
+    <string name="settings_crash_logs_collapse">Hide stack trace</string>
 
     <!-- Board screen -->
     <string name="board_turn_black">Black to move</string>
