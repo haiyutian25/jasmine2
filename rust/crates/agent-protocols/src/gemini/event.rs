@@ -16,11 +16,13 @@ impl GeminiStreamEvent {
     }
 
     /// 这一片里的正文文本（跳过 thought 思考片段）。
-    pub fn text(&self) -> Option<&str> {
-        self.content_parts()
+    pub fn text(&self) -> Option<String> {
+        let joined: String = self
+            .content_parts()
             .filter(|part| !part.thought)
             .filter_map(|part| part.text.as_deref())
-            .find(|text| !text.is_empty())
+            .collect();
+        (!joined.is_empty()).then_some(joined)
     }
 
     /// 思考片段文本（Gemini thinking 模型）。

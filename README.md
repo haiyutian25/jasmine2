@@ -25,7 +25,7 @@
 | Compose BOM | 2026.11.01 |
 | Hilt | 2.60.1 |
 | Room / WorkManager / DataStore | 2.8.5 / 2.12.0 / 1.3.0 |
-| JNA（UniFFI Kotlin 绑定依赖） | 5.14.0 |
+| JNA（UniFFI Kotlin 绑定依赖） | 5.19.1 |
 | Robolectric（仅测试） | 4.18.1（`@Config(sdk = [36])`） |
 | Rust Agent（工作区 `rust/`） | UniFFI 0.33、reqwest 0.12（rustls）、tokio、serde_json |
 
@@ -51,7 +51,8 @@
 Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-transport`、`agent-protocols`、`agent-core`、`agent-assembler`、`agent-models`、`agent-history`、`agent-usage`、`agent-runtime`、`agent-ffi`，以及 `loop-react`、`model-chat`、`tool-echo`、`ui-openui` 模块）。Android 侧已内置编译产物：
 
 - `data/src/main/jniLibs/arm64-v8a/libagent_ffi.so`
-- `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（由 `uniffi-bindgen --library` 生成的 Kotlin 绑定）
+- `data/src/main/jniLibs/x86_64/libagent_ffi.so`
+- `data/src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt`（从原生库生成的 UniFFI Kotlin 绑定）
 - `app/src/main/assets/*.svg`（聊天与预览使用的图标资产，运行时由 `SvgAssets.kt` 解析为 Compose `ImageVector`）
 
 ## 构建与测试
@@ -60,7 +61,7 @@ Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-t
 
 ```bash
 ./gradlew :app:assembleDebug          # 构建 debug APK（app/build/outputs/apk/debug/app-debug.apk）
-./gradlew test testDebugUnitTest      # 全部 JVM 单元 / 集成 / UI 断言测试
+./gradlew test                        # JVM 单元测试、Android 本地单元测试与 UI 断言
 ./gradlew architectureCheck           # ARCH-001..033 + Detekt + 公开示例编译
 ./gradlew publicApiCheck              # REV-014 公开 API 兼容快照
 ./gradlew prCheck                     # PR 门禁
@@ -69,13 +70,14 @@ Rust 侧位于仓库内 `rust/` 工作区（crates：`agent-protocol`、`agent-t
 
 ### 重新生成 Rust 与绑定
 
-在仓库内 `rust/` 工作区构建 Android 动态库并生成绑定：
+完整工作区需要 Rust 1.88 或更高版本。请在仓库内 `rust/` 目录运行下列命令，以便 UniFFI 读取 [Android 兼容配置](rust/crates/agent-ffi/uniffi.toml)。两种架构共用同一份 Kotlin 绑定。
 
 ```bash
 cd rust
-cargo ndk -t arm64-v8a -P 26 -o ../data/src/main/jniLibs build -p agent-ffi --release
-cargo run -p uniffi-bindgen -- generate \
-  --library ../data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo ndk -t arm64-v8a -t x86_64 -P 26 -o ../data/src/main/jniLibs build -p agent-ffi --release --locked
+cargo run --locked -p uniffi-bindgen -- generate --metadata-no-deps --no-format \
+  ../data/src/main/jniLibs/arm64-v8a/libagent_ffi.so \
   --language kotlin --out-dir ../data/src/main/kotlin
 ```
 

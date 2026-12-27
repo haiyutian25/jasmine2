@@ -19,6 +19,8 @@ android {
     namespace = "com.lhzkml.ja"
     defaultConfig {
         applicationId = "com.lhzkml.ja"
+        // Only ship ABIs with the complete Agent + JNA library set.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         // 版本号集中在 gradle/libs.versions.toml，发布工作流也从那里读 tag
         versionCode = libs.versions.appVersionCode.get().toInt()
         versionName = libs.versions.appVersionName.get()

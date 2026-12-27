@@ -534,8 +534,8 @@ struct TurnAccum {
 
 impl TurnAccum {
     fn merge_usage(&mut self, usage: Option<TokenUsage>, request: &ChatRequest<'_>) {
+        self.latest_usage = usage;
         if let Some(next) = usage {
-            self.latest_usage = Some(next);
             self.usage_message_count = request.messages.len();
             self.usage_tool_count = request.tools.len();
             self.usage_system_bytes = request.messages[0].content.len();
@@ -565,6 +565,16 @@ fn ensure_active(cancel: &CancelToken) -> Result<(), Failure> {
 }
 
 fn validate_call_ids(calls: &[ToolCall]) -> Result<(), Failure> {
+    // Bound preparation work as well as active handlers. Validate before any callback.
+    if calls.len() > 64
+        || calls.iter().any(|c| c.arguments.len() > 256 * 1024)
+        || calls.iter().map(|c| c.arguments.len()).sum::<usize>() > 1024 * 1024
+    {
+        return Err(Failure::runtime(RuntimeError::new(
+            "E_TOOL_BATCH_LIMIT",
+            "单组最多 64 个工具调用，每项参数最多 256 KiB，合计最多 1 MiB",
+        )));
+    }
     let mut ids = std::collections::HashSet::new();
     for call in calls {
         if call.id.trim().is_empty() || !ids.insert(&call.id) {
@@ -699,7 +709,10 @@ impl Session<'_> {
                             outcome.truncated,
                             policy.max_tool_output_tokens,
                         );
-                        messages.push(Message::tool_result(&call.id, body));
+                        let mut message = Message::tool_result(&call.id, body);
+                        message.tool_is_error = Some(outcome.is_error);
+                        message.tool_truncated = Some(outcome.truncated);
+                        messages.push(message);
                     }
                     notify_history(messages, self.history_sink);
                     for (call, outcome) in messages[index].tool_calls.iter().zip(outcomes) {
@@ -1420,9 +1433,12 @@ mod tests {
         let group = &calls[1].messages;
         assert_eq!(group[2].tool_calls.len(), 2);
         assert_eq!(group[3].tool_call_id.as_deref(), Some("unknown"));
+        assert_eq!(group[3].tool_is_error, Some(true));
         assert_eq!(group[3].content.matches("[/tool_result]").count(), 1);
         assert!(group[3].content.contains("E_TOOL_NOT_FOUND"));
         assert_eq!(group[4].tool_call_id.as_deref(), Some("known"));
+        assert_eq!(group[4].tool_is_error, Some(false));
+        assert_eq!(group[4].tool_truncated, Some(true));
         assert!(group[4].content.contains("abcd读\n[工具输出超过 2 token"));
         let snapshots = snapshots.0.lock().unwrap();
         assert_eq!(
@@ -1430,6 +1446,32 @@ mod tests {
             [2, 5, 6]
         );
         assert_eq!(&snapshots[1], group);
+    }
+
+    #[test]
+    fn batch_limits_are_checked_before_dispatch() {
+        let call = ToolCall {
+            id: "id".into(),
+            name: "echo".into(),
+            arguments: "a".repeat(256 * 1024),
+        };
+        assert!(validate_call_ids(std::slice::from_ref(&call)).is_ok());
+        for batch in [
+            vec![call; 5],
+            vec![
+                ToolCall {
+                    id: "id".into(),
+                    name: "x".into(),
+                    arguments: "{}".into()
+                };
+                65
+            ],
+        ] {
+            assert_eq!(
+                validate_call_ids(&batch).err().unwrap().error.code,
+                "E_TOOL_BATCH_LIMIT"
+            );
+        }
     }
 
     #[test]

@@ -242,13 +242,15 @@ pub fn apply_reasoning(
         return;
     };
     let raw = raw.to_ascii_lowercase();
+    let table = provider.table_for(protocol);
     let canonical = match raw.as_str() {
+        value if table.contains(value) => value,
         "minimal" => "low",
         "medium" | "xhigh" => "high",
         "ultra" => "max",
         other => other,
     };
-    if !provider.table_for(protocol).contains(canonical) {
+    if !table.contains(canonical) {
         return;
     }
     match provider {

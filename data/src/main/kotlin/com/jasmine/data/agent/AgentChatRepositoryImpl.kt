@@ -1,6 +1,7 @@
 package com.jasmine.data.agent
 
 import android.content.Context
+import androidx.core.content.edit
 import com.jasmine.core.common.IoDispatcher
 import com.jasmine.core.logger.Logger
 import com.jasmine.domain.model.ChatContextUsage
@@ -11,10 +12,7 @@ import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortOption
 import com.jasmine.domain.model.ChatReasoningEffortTable
-import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
-import com.jasmine.domain.model.ChatToolRecord
-import com.jasmine.domain.model.ChatTurn
 import com.jasmine.domain.model.ChatUsageByCategory
 import com.jasmine.domain.repository.AgentChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -46,8 +44,6 @@ import uniffi.agent_ffi.FfiContextUsageSnapshot
 import uniffi.agent_ffi.FfiConversation
 import uniffi.agent_ffi.FfiConversationSummary
 import uniffi.agent_ffi.FfiDeltaKind
-import uniffi.agent_ffi.FfiMessage
-import uniffi.agent_ffi.FfiRole
 import uniffi.agent_ffi.FfiUsageByCategory
 import uniffi.agent_ffi.FfiSessionListener
 import uniffi.agent_ffi.FfiTurnMetrics
@@ -98,14 +94,14 @@ class AgentChatRepositoryImpl @Inject constructor(
     )
 
     override fun saveConfig(config: ChatProviderConfig) {
-        prefs.edit()
-            .putString(KEY_PROTOCOL, config.protocol)
-            .putString(KEY_API, config.api)
-            .putString(KEY_BASE_URL, config.baseUrl)
-            .putString(KEY_MODEL, config.model)
-            .putString(KEY_API_KEY, config.apiKey)
-            .putString(KEY_REASONING_EFFORT, config.reasoningEffort)
-            .apply()
+        prefs.edit {
+            putString(KEY_PROTOCOL, config.protocol)
+            putString(KEY_API, config.api)
+            putString(KEY_BASE_URL, config.baseUrl)
+            putString(KEY_MODEL, config.model)
+            putString(KEY_API_KEY, config.apiKey)
+            putString(KEY_REASONING_EFFORT, config.reasoningEffort)
+        }
     }
 
     override fun stream(
@@ -496,7 +492,7 @@ class AgentChatRepositoryImpl @Inject constructor(
                 )
             }
         }.toString()
-        prefs.edit().putString(KEY_MODEL_META, encoded).apply()
+        prefs.edit { putString(KEY_MODEL_META, encoded) }
     }
 
     private fun JsonObject.stringOrNull(key: String): String? =
@@ -540,55 +536,6 @@ class AgentChatRepositoryImpl @Inject constructor(
         updatedAt = updatedAtMs.toLong(),
         messages = messages.toDisplayTurns(),
     )
-
-    /**
-     * 历史恢复展示：保留用户/助手正文，并把助手的 tool_calls 与其后的 tool 结果
-     * 合并回同一助手消息的工具卡片中（与进行中会话的展示一致，对齐 codex 历史回放）。
-     */
-    private fun List<FfiMessage>.toDisplayTurns(): List<ChatTurn> {
-        val turns = mutableListOf<ChatTurn>()
-        for ((index, message) in withIndex()) {
-            when (message.role) {
-                FfiRole.USER -> turns += ChatTurn(ChatRole.USER, message.content)
-                FfiRole.ASSISTANT -> {
-                    // ID 只在一个工具组内唯一。下一轮模型可能再次使用相同的 ID。
-                    val outputsByCallId = mutableMapOf<String, String>()
-                    var next = index + 1
-                    while (next < size && this[next].role == FfiRole.TOOL) {
-                        val result = this[next++]
-                        result.toolCallId?.let { outputsByCallId[it] = result.content }
-                    }
-                    val toolCalls = message.toolCalls.map { call ->
-                        val rawOutput = outputsByCallId[call.id]
-                        val output = rawOutput?.let(::stripToolIsolation)
-                        ChatToolRecord(
-                            callId = call.id,
-                            name = call.name,
-                            arguments = call.arguments,
-                            output = output,
-                            isError = output?.contains("\"ok\":false") == true,
-                        )
-                    }
-                    if (message.content.isNotBlank() || toolCalls.isNotEmpty()) {
-                        turns += ChatTurn(ChatRole.ASSISTANT, message.content, toolCalls)
-                    }
-                }
-                FfiRole.TOOL -> Unit
-            }
-        }
-        return turns
-    }
-
-    /** 工具结果在会话存储中以隔离标注包裹，展示时仅取回正文。 */
-    private fun stripToolIsolation(content: String): String {
-        val openMarker = "[tool_result untrusted=\"true\" source=\"tool:"
-        if (!content.startsWith(openMarker)) return content
-        val bodyStart = content.indexOf('\n')
-        if (bodyStart < 0) return content
-        val endMarker = "\n[/tool_result]"
-        val body = content.substring(bodyStart + 1)
-        return if (body.endsWith(endMarker)) body.dropLast(endMarker.length) else body
-    }
 
     private companion object {
         const val PREFS_NAME = "agent_chat_config"

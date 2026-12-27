@@ -1,0 +1,5 @@
+[bindings.kotlin]
+android = true
+# Android 26–27 lack Reference.reachabilityFence. Use UniFFI's JNA cleaner
+# and volatile fence fallback across all supported Android versions.
+java_8_compatible = true

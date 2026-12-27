@@ -43,7 +43,7 @@ internal data class ChatMessageUi(
     val content: String = "",
     /** 推理模型的思考过程；与正文分开显示。 */
     val reasoning: String = "",
-    /** 思考完成后的耗时秒数；null 表示还在思考或没有思考内容。 */
+    /** 思考完成后的耗时秒数。历史消息没有计时数据。 */
     val reasoningSeconds: Int? = null,
     /** 工具调用与结果卡片。 */
     val toolCards: List<ChatToolCardUi> = emptyList(),
@@ -51,7 +51,9 @@ internal data class ChatMessageUi(
     val uiState: String? = null,
     val isStreaming: Boolean = false,
     val error: String? = null,
-)
+) {
+    val isThinking: Boolean get() = isStreaming && reasoning.isNotBlank() && reasoningSeconds == null
+}
 
 internal data class HomeUiState(
     val messages: List<ChatMessageUi> = emptyList(),

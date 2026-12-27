@@ -7,6 +7,7 @@ use agent_usage::UsageByCategory;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -81,7 +82,7 @@ type Index = HashMap<String, IndexEntry>;
 #[derive(Default, Debug)]
 struct StoreState {
     pending: HashMap<String, u64>,
-    generations: HashMap<String, u64>,
+    turns: HashMap<String, TurnBase>,
     index: Option<Index>,
 }
 
@@ -92,13 +93,56 @@ pub struct Turn {
     generation: u64,
 }
 
-impl Turn {
-    fn check(&self, state: &StoreState) -> Result<(), String> {
-        if state.generations.get(&self.id) == Some(&self.generation) {
-            Ok(())
-        } else {
-            Err("会话已删除或回合已过期".to_string())
+// 代次与基线通过同一把存储锁更新。哈希只用于内存中的前缀比较，不依赖跨版本稳定性。
+#[derive(Debug)]
+struct TurnBase {
+    generation: u64,
+    count: usize,
+    hash: u64,
+    updated_at_ms: u64,
+}
+
+impl TurnBase {
+    fn prefix_hash(messages: &[Message]) -> u64 {
+        let mut hash = DefaultHasher::new();
+        messages.hash(&mut hash);
+        hash.finish()
+    }
+
+    fn new(generation: u64, messages: &[Message], updated_at_ms: u64) -> Self {
+        Self {
+            generation,
+            count: messages.len(),
+            hash: Self::prefix_hash(messages),
+            updated_at_ms,
         }
+    }
+
+    fn matches_prefix(&self, messages: &[Message]) -> bool {
+        if self.count == 0 || messages.len() <= self.count {
+            return false;
+        }
+        Self::prefix_hash(&messages[..self.count]) == self.hash
+    }
+}
+
+// 主文件替换成功、旧检查点尚未删除时可能中断。即使消息数相同也要验证基线版本。
+#[derive(Serialize, Deserialize)]
+struct Checkpoint<M = Vec<Message>> {
+    base_count: usize,
+    #[serde(default)]
+    base_updated_at_ms: Option<u64>,
+    updated_at_ms: u64,
+    messages: M,
+}
+
+impl Turn {
+    fn check<'a>(&self, state: &'a StoreState) -> Result<&'a TurnBase, String> {
+        state
+            .turns
+            .get(&self.id)
+            .filter(|base| base.generation == self.generation)
+            .ok_or_else(|| "会话已删除或回合已过期".to_string())
     }
 }
 
@@ -187,10 +231,9 @@ impl ConversationStore {
             else {
                 continue;
             };
-            if let Some(entry) = cached
-                .remove(id)
-                .filter(|e| e.summary.id == id && e.matches(&path))
-            {
+            if let Some(entry) = cached.remove(id).filter(|e| {
+                e.summary.id == id && e.matches(&path) && !path.with_extension("turn").exists()
+            }) {
                 index.insert(id.to_owned(), entry);
                 continue;
             }
@@ -241,15 +284,22 @@ impl ConversationStore {
             return None;
         }
         let mut state = self.lock();
-        let messages = if state.pending.contains_key(id) {
-            Vec::new()
+        let (messages, updated_at_ms) = if state.pending.contains_key(id) {
+            (Vec::new(), 0)
         } else {
-            read_conversation_file(&self.path_for(id))
-                .filter(|c| c.id == id)?
-                .messages
+            let path = self.path_for(id);
+            let conversation = read_conversation_file(&path).filter(|c| c.id == id)?;
+            if path.with_extension("turn").exists() {
+                // Recover a checkpoint left by interruption before allocating the next generation.
+                self.write_locked(&mut state, &conversation).ok()?;
+            }
+            (conversation.messages, conversation.updated_at_ms)
         };
         let generation = self.counter.fetch_add(1, Ordering::SeqCst);
-        state.generations.insert(id.to_owned(), generation);
+        state.turns.insert(
+            id.to_owned(),
+            TurnBase::new(generation, &messages, updated_at_ms),
+        );
         Some((
             Turn {
                 id: id.to_owned(),
@@ -262,8 +312,34 @@ impl ConversationStore {
     /// 运行时只提交已配对的工具组。序列化时借用快照，避免每次落盘深拷贝全部消息。
     pub fn save_turn_snapshot(&self, turn: &Turn, messages: &[Message]) -> Result<(), String> {
         let mut state = self.lock();
-        turn.check(&state)?;
-        self.save_locked(&mut state, &turn.id, messages).map(|_| ())
+        let base = turn.check(&state)?;
+        if !base.matches_prefix(messages) {
+            return self.save_locked(&mut state, &turn.id, messages).map(|_| ());
+        }
+        let path = self.path_for(&turn.id);
+        if !path.is_file() {
+            return Err("会话文件已不存在".into());
+        }
+        let checkpoint = Checkpoint {
+            base_count: base.count,
+            base_updated_at_ms: Some(base.updated_at_ms),
+            updated_at_ms: now_millis().max(base.updated_at_ms.saturating_add(1)),
+            messages: &messages[base.count..],
+        };
+        let encoded = serde_json::to_vec(&checkpoint).map_err(|e| e.to_string())?;
+        write_atomic(&path.with_extension("turn"), &encoded)
+            .map_err(|e| format!("写入回合检查点失败：{e}"))?;
+        // Listing during an active turn needs the visible count. Only persist the
+        // rebuildable index at full commits; a .turn file invalidates old entries.
+        if let Some(index) = &mut state.index {
+            if let Some(entry) = index.get_mut(&turn.id) {
+                entry.summary.updated_at_ms = checkpoint.updated_at_ms;
+                entry.summary.message_count = display_message_count(messages);
+            } else {
+                state.index = None;
+            }
+        }
+        Ok(())
     }
 
     pub fn save_turn(
@@ -287,7 +363,7 @@ impl ConversationStore {
             return Err(format!("非法的会话 ID：{id}"));
         }
         let mut state = self.lock();
-        if state.generations.contains_key(id) {
+        if state.turns.contains_key(id) {
             return Err("请使用回合写入".to_string());
         }
         agent_protocol::message::repair_tool_history(&mut messages);
@@ -301,25 +377,27 @@ impl ConversationStore {
         messages: M,
     ) -> Result<Conversation<M>, String> {
         let path = self.path_for(id);
-        let now = now_millis();
-        let (created_at_ms, context_usage) = if let Some(created) = state.pending.get(id) {
-            (*created, Vec::new())
-        } else {
-            // 此处只复用创建时间和用量事实，跳过旧消息的分配与修复。
-            let existing: Conversation<serde::de::IgnoredAny> = fs::read(&path)
-                .ok()
-                .and_then(|raw| {
-                    serde_json::from_slice::<Conversation<serde::de::IgnoredAny>>(&raw).ok()
-                })
-                .filter(|c| c.id == id)
-                .ok_or_else(|| format!("会话不存在或无法读取：{id}"))?;
-            (existing.created_at_ms, existing.context_usage)
-        };
+        let (created_at_ms, updated_at_ms, context_usage) =
+            if let Some(created) = state.pending.get(id) {
+                (*created, now_millis(), Vec::new())
+            } else {
+                // 此处只复用创建时间和用量事实，跳过旧消息的分配与修复。
+                let existing: Conversation<serde::de::IgnoredAny> = fs::read(&path)
+                    .ok()
+                    .and_then(|raw| {
+                        serde_json::from_slice::<Conversation<serde::de::IgnoredAny>>(&raw).ok()
+                    })
+                    .filter(|c| c.id == id)
+                    .ok_or_else(|| format!("会话不存在或无法读取：{id}"))?;
+                // 同一毫秒内连续写入或系统时钟回拨也不能复用旧基线。
+                let updated = now_millis().max(existing.updated_at_ms.saturating_add(1));
+                (existing.created_at_ms, updated, existing.context_usage)
+            };
         let conversation = Conversation {
             id: id.to_string(),
             title: derive_title(messages.as_ref()),
             created_at_ms,
-            updated_at_ms: now,
+            updated_at_ms,
             messages,
             context_usage,
         };
@@ -335,6 +413,14 @@ impl ConversationStore {
     ) -> Result<(), String> {
         let path = self.path_for(&conversation.id);
         write_stored(&path, conversation)?;
+        if let Some(base) = state.turns.get_mut(&conversation.id) {
+            *base = TurnBase::new(
+                base.generation,
+                conversation.messages.as_ref(),
+                conversation.updated_at_ms,
+            );
+        }
+        let _ = fs::remove_file(path.with_extension("turn"));
         if let Some(index) = &mut state.index {
             if let Some(entry) = IndexEntry::from_file(&path, conversation) {
                 index.insert(conversation.id.clone(), entry);
@@ -353,12 +439,26 @@ impl ConversationStore {
         self.append_locked(&mut state, &turn.id, fact)
     }
 
+    /// Complete a turn that has no usage fact (including cancellation).
+    pub fn finish_turn(&self, turn: &Turn) -> Result<(), String> {
+        let mut state = self.lock();
+        turn.check(&state)?;
+        let path = self.path_for(&turn.id);
+        if path.with_extension("turn").exists() {
+            let merged = read_conversation_file(&path)
+                .filter(|c| c.id == turn.id)
+                .ok_or_else(|| "回合检查点无法读取".to_string())?;
+            self.write_locked(&mut state, &merged)?;
+        }
+        Ok(())
+    }
+
     pub fn append_context_usage(&self, id: &str, fact: ContextUsageFact) -> Result<(), String> {
         if !is_valid_id(id) {
             return Err(format!("非法的会话 ID：{id}"));
         }
         let mut state = self.lock();
-        if state.generations.contains_key(id) {
+        if state.turns.contains_key(id) {
             return Err("请使用回合写入".to_string());
         }
         self.append_locked(&mut state, id, fact)
@@ -389,7 +489,8 @@ impl ConversationStore {
         if state.pending.remove(id).is_none() && fs::remove_file(self.path_for(id)).is_err() {
             return false;
         }
-        state.generations.remove(id);
+        state.turns.remove(id);
+        let _ = fs::remove_file(self.path_for(id).with_extension("turn"));
         if let Some(index) = &mut state.index {
             if index.remove(id).is_some() {
                 self.persist_index(index);
@@ -416,7 +517,10 @@ fn write_stored(path: &Path, stored: &Conversation<impl Serialize>) -> Result<()
 /// 写临时文件后原子替换目标文件；Windows 上 `rename` 不能覆盖已存在文件，
 /// 因此先备份旧文件再替换，失败时回滚旧文件，避免中途崩溃/失败丢失数据。
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let tmp_path = path.with_extension("json.tmp");
+    let tmp_path = path.with_extension(format!(
+        "{}.tmp",
+        path.extension().unwrap_or_default().to_string_lossy()
+    ));
     fs::write(&tmp_path, bytes)?;
     match fs::rename(&tmp_path, path) {
         Ok(()) => Ok(()),
@@ -425,7 +529,10 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(first_error);
             }
-            let backup_path = path.with_extension("json.bak");
+            let backup_path = path.with_extension(format!(
+                "{}.bak",
+                path.extension().unwrap_or_default().to_string_lossy()
+            ));
             let _ = fs::remove_file(&backup_path);
             fs::rename(path, &backup_path)?;
             match fs::rename(&tmp_path, path) {
@@ -447,6 +554,26 @@ fn read_conversation_file(path: &Path) -> Option<Conversation> {
     let raw = fs::read(path).ok()?;
     let mut stored: Conversation = serde_json::from_slice(&raw).ok()?;
     agent_protocol::message::repair_tool_history(&mut stored.messages);
+    match fs::read(path.with_extension("turn")) {
+        Ok(raw) => {
+            let checkpoint: Checkpoint = serde_json::from_slice(&raw).ok()?;
+            if checkpoint
+                .base_updated_at_ms
+                .is_some_and(|base| base != stored.updated_at_ms)
+            {
+                return Some(stored);
+            }
+            if checkpoint.base_count == stored.messages.len() {
+                stored.updated_at_ms = checkpoint.updated_at_ms;
+                stored.messages.extend(checkpoint.messages);
+                agent_protocol::message::repair_tool_history(&mut stored.messages);
+            } else if checkpoint.base_count > stored.messages.len() {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
     Some(stored)
 }
 
@@ -664,6 +791,92 @@ mod tests {
             "原子写入后不得残留临时文件：{leftovers:?}"
         );
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn checkpoints_survive_restart_and_do_not_replay_after_compaction() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let path = store.path_for(&id);
+        let checkpoint = path.with_extension("turn");
+        store
+            .save_messages(&id, vec![Message::user("x".repeat(200_000))])
+            .unwrap();
+        let old = fs::read(&path).unwrap();
+        assert_eq!(store.list()[0].message_count, 1);
+        let (turn, mut msgs) = store.begin_turn(&id).unwrap();
+        msgs.push(Message::user("next"));
+        store.save_turn_snapshot(&turn, &msgs).unwrap();
+        msgs.push(Message::assistant("ok"));
+        store.save_turn_snapshot(&turn, &msgs).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let sidecar = fs::read(&checkpoint).unwrap();
+        assert!(sidecar.len() < 1024);
+        assert_eq!(store.list()[0].message_count, 3);
+        drop(store);
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        assert_eq!(store.list()[0].message_count, 3);
+        let (second, loaded) = store.begin_turn(&id).unwrap();
+        assert_eq!(loaded, msgs);
+        assert!(!checkpoint.exists());
+        fs::write(&checkpoint, sidecar).unwrap();
+        assert_eq!(store.load(&id).unwrap().messages, msgs);
+        store.finish_turn(&second).unwrap();
+        assert!(!checkpoint.exists());
+        let (third, mut loaded) = store.begin_turn(&id).unwrap();
+        loaded.push(Message::user("last"));
+        store.save_turn_snapshot(&third, &loaded).unwrap();
+        assert!(store.delete(&id));
+        assert!(!checkpoint.exists());
+        assert!(store.finish_turn(&third).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_checkpoint_cannot_attach_to_a_replaced_base_of_equal_length() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let (turn, _) = store.begin_turn(&id).unwrap();
+        let mut messages = vec![Message::user("old")];
+        store.save_turn_snapshot(&turn, &messages).unwrap();
+        messages.push(Message::assistant("obsolete"));
+        store.save_turn_snapshot(&turn, &messages).unwrap();
+        let checkpoint = store.path_for(&id).with_extension("turn");
+        let old = fs::read(&checkpoint).unwrap();
+        let mut replacement = vec![Message::user("replacement")];
+        store.save_turn_snapshot(&turn, &replacement).unwrap();
+        // 模拟主文件已替换，但进程在删除旧检查点之前中断。
+        fs::write(&checkpoint, old).unwrap();
+        assert_eq!(store.load(&id).unwrap().messages, replacement);
+        replacement.push(Message::assistant("new"));
+        store.save_turn_snapshot(&turn, &replacement).unwrap();
+        let (new_turn, loaded) = store.begin_turn(&id).unwrap();
+        assert_eq!(loaded, replacement);
+        assert!(store.save_turn_snapshot(&turn, &messages).is_err());
+        assert!(store.finish_turn(&turn).is_err());
+        store.finish_turn(&new_turn).unwrap();
+        assert_eq!(store.load(&id).unwrap().messages, replacement);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn first_snapshot_establishes_a_reusable_baseline() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let path = store.path_for(&id);
+        let (turn, mut messages) = store.begin_turn(&id).unwrap();
+        messages.push(Message::user("first"));
+        store.save_turn_snapshot(&turn, &messages).unwrap();
+        let base = fs::read(&path).unwrap();
+        messages.push(Message::assistant("second"));
+        store.save_turn_snapshot(&turn, &messages).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), base);
+        assert!(path.with_extension("turn").exists());
+        assert_eq!(store.load(&id).unwrap().messages, messages);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -61,8 +61,7 @@ impl ProviderError {
     pub fn retry_policy(&self) -> RetryPolicy {
         match self {
             // 与 codex protocol/src/error.rs 的 RetryPolicy 分类保持一致。
-            ProviderError::ContentFilter
-            | ProviderError::Stream(_)
+            ProviderError::Stream(_)
             | ProviderError::RateLimitExceeded { .. }
             | ProviderError::Transport(_) => RetryPolicy::Backoff,
             ProviderError::ServerOverloaded { .. } => RetryPolicy::ServerDirected,
@@ -70,7 +69,8 @@ impl ProviderError {
                 status: 429 | 500..=599,
                 ..
             } => RetryPolicy::Backoff,
-            ProviderError::Config(_)
+            ProviderError::ContentFilter
+            | ProviderError::Config(_)
             | ProviderError::Http { .. }
             | ProviderError::ContextWindowExceeded(_)
             | ProviderError::QuotaExceeded(_)

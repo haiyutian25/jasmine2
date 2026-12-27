@@ -124,12 +124,19 @@ impl ResponseStreamEvent {
         Some(usage_from_wire(*usage))
     }
 
+    pub fn output_index(&self) -> Option<u32> {
+        match &self.inner {
+            StreamEvent::OutputItemAdded { output_index, .. }
+            | StreamEvent::OutputItemDone { output_index, .. } => *output_index,
+            _ => None,
+        }
+    }
+
     /// `response.output_item.added` / `done` 里的函数调用条目（其它条目返回 `None`）。
     pub fn function_call_item(&self) -> Option<ResponseFunctionCall> {
         let item = match &self.inner {
-            StreamEvent::OutputItemAdded { item } | StreamEvent::OutputItemDone { item } => {
-                item.as_ref()?
-            }
+            StreamEvent::OutputItemAdded { item, .. }
+            | StreamEvent::OutputItemDone { item, .. } => item.as_ref()?,
             _ => return None,
         };
         function_call_from_item(item)

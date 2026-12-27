@@ -125,7 +125,15 @@ fn validate_schema_at(schema: &Json, path: &str, errors: &mut Vec<String>) {
                 }
                 _ => errors.push(format!("{path}.enum 必须是数组")),
             },
-            "description" | "title" | "pattern" | "format" => {
+            "pattern" => match value.as_str() {
+                Some(pattern) => {
+                    if let Err(message) = simple_pattern_matches(pattern, "") {
+                        errors.push(format!("{path}.pattern: {message}"));
+                    }
+                }
+                None => errors.push(format!("{path}.pattern 必须是字符串")),
+            },
+            "description" | "title" | "format" => {
                 if value.as_str().is_none() {
                     errors.push(format!("{path}.{key} 必须是字符串"));
                 }
@@ -338,32 +346,20 @@ fn validate_instance_at(schema: &Json, value: &Json, path: &str, errors: &mut Ve
 }
 
 fn simple_pattern_matches(pattern: &str, value: &str) -> Result<bool, String> {
-    // 仅支持常见子集：前缀/后缀锚定与普通子串匹配，避免引入正则依赖。
-    if let Some(inner) = pattern
-        .strip_prefix('^')
-        .and_then(|rest| rest.strip_suffix('$'))
-    {
-        if inner.contains('*') || inner.contains('[') || inner.contains('(') {
-            return Err(format!("不支持的正则特性：{pattern}"));
-        }
-        return Ok(value == inner);
-    }
-    if let Some(inner) = pattern.strip_suffix('$') {
-        if inner.contains('*') || inner.contains('[') || inner.contains('(') {
-            return Err(format!("不支持的正则特性：{pattern}"));
-        }
-        return Ok(value.ends_with(inner));
-    }
-    if let Some(inner) = pattern.strip_prefix('^') {
-        if inner.contains('*') || inner.contains('[') || inner.contains('(') {
-            return Err(format!("不支持的正则特性：{pattern}"));
-        }
-        return Ok(value.starts_with(inner));
-    }
-    if pattern.contains('*') || pattern.contains('[') || pattern.contains('(') {
+    // 与装配阶段使用同一个子集，不能把元字符静默解释成普通文本。
+    let literal = pattern.strip_prefix('^').unwrap_or(pattern);
+    let literal = literal.strip_suffix('$').unwrap_or(literal);
+    if literal.contains([
+        '.', '*', '+', '?', '[', ']', '(', ')', '{', '}', '|', '^', '$', '\\',
+    ]) {
         return Err(format!("不支持的正则特性：{pattern}"));
     }
-    Ok(value.contains(pattern))
+    Ok(match (pattern.starts_with('^'), pattern.ends_with('$')) {
+        (true, true) => value == literal,
+        (true, false) => value.starts_with(literal),
+        (false, true) => value.ends_with(literal),
+        _ => value.contains(literal),
+    })
 }
 
 fn type_matches(expected: &str, value: &Json) -> bool {

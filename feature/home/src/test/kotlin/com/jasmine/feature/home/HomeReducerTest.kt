@@ -167,6 +167,36 @@ class HomeReducerTest {
     }
 
     @Test
+    fun historicalReasoningHasNoRunningIndicatorAndLiveReasoningCanResume() {
+        val history = ChatMessageUi(id = 1, role = ChatRole.ASSISTANT, reasoning = "思考")
+        assertFalse(history.isThinking)
+        var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
+        val delta = HomeMutation.ChatDeltaReceived(2, ChatDeltaKind.REASONING, "思考")
+        state = HomeReducer.reduce(state, delta)
+        assertTrue(state.messages.last().isThinking)
+        state = HomeReducer.reduce(state, HomeMutation.ChatReasoningFinished(2, 3))
+        assertFalse(state.messages.last().isThinking)
+        state = HomeReducer.reduce(state, delta)
+        assertTrue(state.messages.last().isThinking)
+        state = HomeReducer.reduce(state, HomeMutation.ChatCancelled(2))
+        assertFalse(state.messages.last().isThinking)
+    }
+
+    @Test
+    fun reusedCallIdCreatesANewCardOnlyAfterPreviousResult() {
+        var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
+        val start = HomeMutation.ChatToolStarted(2, "call_0", "echo", "{}")
+        state = HomeReducer.reduce(state, start)
+        assertEquals(state, HomeReducer.reduce(state, start))
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_0", "one", false, false))
+        state = HomeReducer.reduce(state, start)
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_0", "two", true, true))
+        val cards = state.messages.last().toolCards
+        assertEquals(listOf("one", "two\n（已截断）"), cards.map { it.detail })
+        assertEquals(listOf(ToolStatus.SUCCEEDED, ToolStatus.FAILED), cards.map { it.status })
+    }
+
+    @Test
     fun sameNameCallsMatchIdsRegardlessOfResultOrder() {
         for (order in listOf(listOf("a", "b"), listOf("b", "a"))) {
             var state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))

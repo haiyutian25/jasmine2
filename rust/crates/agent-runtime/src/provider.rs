@@ -1,7 +1,7 @@
 //! 模型供应商适配器：用通用传输层 + 协议层实现多协议流式对话。
 //!
 //! 语义与重试策略对齐 `codex/codex-rs`：
-//! - 请求级 / 流级重试各自计数，指数退避（base 200ms）+ 0.9~1.1 jitter，服务端
+//! - 请求级 / 流级重试共享总额度，指数退避（base 200ms）+ 0.9~1.1 jitter，服务端
 //!   `Retry-After` 优先（支持数字秒与 HTTP-date）；
 //! - 全链路可取消（建连、等待响应头、流读取、退避等待都能被取消令牌立即打断）；
 //! - 分段超时（连接 / 等待响应头 / 流空闲），不限制长流总时长；
@@ -37,7 +37,7 @@ pub use agent_protocol::ProviderError as ModelError;
 pub struct ChatRequest<'a> {
     pub messages: &'a [Message],
     pub tools: &'a [ToolSpec],
-    /// 用户选择的思考强度（档位值来自 [`ReasoningEffortTable`]）；为空表示不指定。
+    /// 用户选择的思考强度（档位值来自 [`agent_protocols::reasoning::ReasoningEffortTable`]）；为空表示不指定。
     pub reasoning_effort: Option<&'a str>,
 }
 
@@ -57,9 +57,9 @@ pub struct ChatResponse {
 /// `request_max_retries = 4`、`stream_max_retries = 5`、退避基数 200ms。
 #[derive(Debug, Clone)]
 pub struct RetryConfig {
-    /// 单次流式请求内 HTTP 请求级最大重试次数（不含首次请求）。
+    /// 请求级上限。两层共享总额度 max(request_max_retries, stream_max_retries)。
     pub request_max_retries: u32,
-    /// 流级最大重试次数（流断开或请求最终失败后再发起的整次重连）。
+    /// 只用于已建流且未输出时的流错误，不能接管耗尽的请求重试。
     pub stream_max_retries: u32,
     /// 指数退避基数（毫秒）。
     pub base_delay_ms: u64,
@@ -233,6 +233,9 @@ impl HttpProvider {
     /// 选择 OpenAI 端点：`chat` / `chat-completions`（缺省）或 `responses`。
     /// 仅 `protocol == openai` 时生效；未知取值返回配置错误。
     pub fn with_openai_api(mut self, api: Option<&str>) -> Result<Self, ProviderError> {
+        if self.protocol != ProviderProtocol::OpenAi {
+            return Ok(self);
+        }
         let Some(api) = api.map(str::trim).filter(|value| !value.is_empty()) else {
             return Ok(self);
         };
@@ -241,9 +244,7 @@ impl HttpProvider {
                 "unknown openai api: {api}（可选 chat-completions / responses）"
             ))
         })?;
-        if self.protocol == ProviderProtocol::OpenAi {
-            self.openai_api = parsed;
-        }
+        self.openai_api = parsed;
         Ok(self)
     }
 
@@ -324,17 +325,6 @@ impl HttpProvider {
         }
     }
 
-    fn retry_delay_for_transport(&self, retry_number: u32, error: &TransportError) -> Option<u64> {
-        if !error.is_retryable() {
-            return None;
-        }
-        Some(
-            error
-                .retry_after_ms()
-                .unwrap_or_else(|| backoff_delay_ms(self.retry.base_delay_ms, retry_number)),
-        )
-    }
-
     async fn sleep_cancelable(
         &self,
         delay_ms: u64,
@@ -350,45 +340,6 @@ impl HttpProvider {
         tokio::select! {
             _ = cancel.cancelled() => Err(ProviderError::Cancelled),
             _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => Ok(()),
-        }
-    }
-
-    /// 发起流式请求并处理请求级重试；每次重试通过 sink 上报并计入 `total_retries`。
-    async fn post_with_retry(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        body: &Value,
-        cancel: &CancelToken,
-        sink: &mut dyn ChatSink,
-        total_retries: &mut u32,
-    ) -> Result<agent_transport::StreamResponse, ProviderError> {
-        let max_retries = self.retry.request_max_retries;
-        let mut retries = 0u32;
-        loop {
-            let outcome = tokio::select! {
-                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-                result = self.client.post_stream(url, headers, body) => result,
-            };
-            match outcome {
-                Ok(response) => return Ok(response),
-                Err(error) => {
-                    if cancel.is_cancelled() {
-                        return Err(ProviderError::Cancelled);
-                    }
-                    if retries < max_retries {
-                        let retry_number = retries + 1;
-                        if let Some(delay) = self.retry_delay_for_transport(retry_number, &error) {
-                            retries = retry_number;
-                            *total_retries += 1;
-                            sink.on_retry(retry_number, delay, "request");
-                            self.sleep_cancelable(delay, cancel).await?;
-                            continue;
-                        }
-                    }
-                    return Err(classify_transport_error(error));
-                }
-            }
         }
     }
 }
@@ -425,30 +376,108 @@ impl HttpProvider {
         }
     }
 
-    /// 流级重试决策：按错误策略计算延迟；仅当仍有流级重试预算且（握手/流读取阶段
-    /// 尚未向用户输出内容）时重试。
-    async fn handle_stream_failure(
+    async fn stream_with_retry(
         &self,
-        error: ProviderError,
-        stream_retries: &mut u32,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &Value,
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
-        emitted: bool,
-    ) -> Result<(), ProviderError> {
-        if cancel.is_cancelled() {
-            return Err(ProviderError::Cancelled);
+    ) -> Result<ChatResponse, ProviderError> {
+        // Bound handshakes and retry waits. Once streaming, the normal idle timer applies.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let max_retries = self
+            .retry
+            .request_max_retries
+            .max(self.retry.stream_max_retries);
+        let (mut requests, mut streams) = (0u32, 0u32);
+        loop {
+            let retries = requests + streams;
+            let response = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+                _ = tokio::time::sleep_until(deadline) => return Err(ProviderError::Transport("模型请求重试时间已用完".into())),
+                result = self.client.post_stream(url, headers, body) => result,
+            };
+            let mut emitted = false;
+            let (error, layer, attempt, advice) = match response {
+                Err(raw) => {
+                    let retryable = raw.is_retryable();
+                    let advice = raw.retry_after_ms();
+                    let error = classify_transport_error(raw);
+                    if !retryable || requests >= self.retry.request_max_retries {
+                        return Err(error);
+                    }
+                    requests += 1;
+                    (error, "request", requests, advice)
+                }
+                Ok(response) => {
+                    let idle = self.client.stream_idle_timeout();
+                    let events = response.events;
+                    let result = match self.protocol {
+                        ProviderProtocol::OpenAi => match self.openai_api {
+                            OpenAiApi::ChatCompletions => {
+                                consume_openai_chat(events, idle, cancel, sink, &mut emitted).await
+                            }
+                            OpenAiApi::Responses => {
+                                consume_openai_responses(events, idle, cancel, sink, &mut emitted)
+                                    .await
+                            }
+                        },
+                        protocol => {
+                            let (mapper, label): (fn(&SseEvent) -> PieceResult, _) =
+                                if protocol == ProviderProtocol::Gemini {
+                                    (gemini_piece, "gemini")
+                                } else {
+                                    (claude_piece, "claude")
+                                };
+                            consume_text_stream(events, idle, cancel, mapper, sink, &mut emitted)
+                                .await
+                                .and_then(|result| {
+                                    validate_text_stream(&result, label)?;
+                                    Ok(ChatResponse {
+                                        content: result.text,
+                                        tool_calls: result.tool_calls,
+                                        finish_reason: result.stop_reason,
+                                        usage: result.usage,
+                                        retries,
+                                    })
+                                })
+                        }
+                    };
+                    match result {
+                        Ok(mut answer) => {
+                            answer.retries = retries;
+                            return Ok(answer);
+                        }
+                        Err(error) if emitted || streams >= self.retry.stream_max_retries => {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            streams += 1;
+                            (error, "stream", streams, None)
+                        }
+                    }
+                }
+            };
+            if cancel.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            if retries >= max_retries {
+                return Err(error);
+            }
+            let Some(delay) = self.retry_delay_for_error(retries + 1, &error) else {
+                return Err(error);
+            };
+            let delay = advice.unwrap_or(delay);
+            if Duration::from_millis(delay)
+                >= deadline.saturating_duration_since(tokio::time::Instant::now())
+            {
+                return Err(error);
+            }
+            sink.on_retry(attempt, delay, layer);
+            self.sleep_cancelable(delay, cancel).await?;
         }
-        if emitted || *stream_retries >= self.retry.stream_max_retries {
-            return Err(error);
-        }
-        let retry_number = *stream_retries + 1;
-        let Some(delay) = self.retry_delay_for_error(retry_number, &error) else {
-            return Err(error);
-        };
-        *stream_retries = retry_number;
-        sink.on_retry(retry_number, delay, "stream");
-        self.sleep_cancelable(delay, cancel).await?;
-        Ok(())
     }
 
     async fn openai_chat(
@@ -488,36 +517,8 @@ impl HttpProvider {
             ("content-type", "application/json"),
         ];
 
-        let mut stream_retries = 0u32;
-        let mut total_retries = 0u32;
-        loop {
-            let response = match self
-                .post_with_retry(&url, &headers, &body, cancel, sink, &mut total_retries)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, false)
-                        .await?;
-                    continue;
-                }
-            };
-            let mut emitted = false;
-            let idle_timeout = self.client.stream_idle_timeout();
-            let outcome =
-                consume_openai_chat(response.events, idle_timeout, cancel, sink, &mut emitted)
-                    .await;
-            match outcome {
-                Ok(mut chat_response) => {
-                    chat_response.retries = total_retries + stream_retries;
-                    return Ok(chat_response);
-                }
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, emitted)
-                        .await?;
-                }
-            }
-        }
+        self.stream_with_retry(&url, &headers, &body, cancel, sink)
+            .await
     }
 
     /// OpenAI Responses API（`POST /responses`）：与 Chat 共享受控重试、取消与能力裁剪，
@@ -554,36 +555,8 @@ impl HttpProvider {
             ("content-type", "application/json"),
         ];
 
-        let mut stream_retries = 0u32;
-        let mut total_retries = 0u32;
-        loop {
-            let response = match self
-                .post_with_retry(&url, &headers, &body, cancel, sink, &mut total_retries)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, false)
-                        .await?;
-                    continue;
-                }
-            };
-            let mut emitted = false;
-            let idle_timeout = self.client.stream_idle_timeout();
-            let outcome =
-                consume_openai_responses(response.events, idle_timeout, cancel, sink, &mut emitted)
-                    .await;
-            match outcome {
-                Ok(mut chat_response) => {
-                    chat_response.retries = total_retries + stream_retries;
-                    return Ok(chat_response);
-                }
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, emitted)
-                        .await?;
-                }
-            }
-        }
+        self.stream_with_retry(&url, &headers, &body, cancel, sink)
+            .await
     }
 
     async fn claude(
@@ -620,48 +593,8 @@ impl HttpProvider {
             .chain(std::iter::once(("x-api-key", self.api_key.as_str())))
             .collect();
 
-        let mut stream_retries = 0u32;
-        let mut total_retries = 0u32;
-        loop {
-            let response = match self
-                .post_with_retry(&url, &headers, &body, cancel, sink, &mut total_retries)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, false)
-                        .await?;
-                    continue;
-                }
-            };
-            let mut emitted = false;
-            let idle_timeout = self.client.stream_idle_timeout();
-            let outcome = consume_text_stream(
-                response.events,
-                idle_timeout,
-                cancel,
-                claude_piece,
-                sink,
-                &mut emitted,
-            )
-            .await;
-            match outcome {
-                Ok(result) => {
-                    validate_text_stream(&result, "claude")?;
-                    return Ok(ChatResponse {
-                        content: result.text,
-                        tool_calls: result.tool_calls,
-                        finish_reason: result.stop_reason,
-                        usage: result.usage,
-                        retries: total_retries + stream_retries,
-                    });
-                }
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, emitted)
-                        .await?;
-                }
-            }
-        }
+        self.stream_with_retry(&url, &headers, &body, cancel, sink)
+            .await
     }
 
     async fn gemini(
@@ -694,48 +627,8 @@ impl HttpProvider {
             ("content-type", "application/json"),
         ];
 
-        let mut stream_retries = 0u32;
-        let mut total_retries = 0u32;
-        loop {
-            let response = match self
-                .post_with_retry(&url, &headers, &body, cancel, sink, &mut total_retries)
-                .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, false)
-                        .await?;
-                    continue;
-                }
-            };
-            let mut emitted = false;
-            let idle_timeout = self.client.stream_idle_timeout();
-            let outcome = consume_text_stream(
-                response.events,
-                idle_timeout,
-                cancel,
-                gemini_piece,
-                sink,
-                &mut emitted,
-            )
-            .await;
-            match outcome {
-                Ok(result) => {
-                    validate_text_stream(&result, "gemini")?;
-                    return Ok(ChatResponse {
-                        content: result.text,
-                        tool_calls: result.tool_calls,
-                        finish_reason: result.stop_reason,
-                        usage: result.usage,
-                        retries: total_retries + stream_retries,
-                    });
-                }
-                Err(error) => {
-                    self.handle_stream_failure(error, &mut stream_retries, cancel, sink, emitted)
-                        .await?;
-                }
-            }
-        }
+        self.stream_with_retry(&url, &headers, &body, cancel, sink)
+            .await
     }
 }
 
@@ -811,7 +704,10 @@ fn usage_from_chat(usage: ChatUsage) -> TokenUsage {
 
 fn usage_from_claude(usage: claude::ClaudeUsage) -> TokenUsage {
     TokenUsage {
-        prompt_tokens: u64::from(usage.input_tokens),
+        // Anthropic reports uncached input, cache hits and cache creation separately.
+        prompt_tokens: u64::from(usage.input_tokens)
+            + u64::from(usage.cache_read_input_tokens)
+            + u64::from(usage.cache_creation_input_tokens),
         completion_tokens: u64::from(usage.output_tokens),
         cached_prompt_tokens: u64::from(usage.cache_read_input_tokens),
         cache_write_prompt_tokens: u64::from(usage.cache_creation_input_tokens),
@@ -954,14 +850,10 @@ async fn consume_openai_chat(
     }
 
     let tool_calls: Vec<ToolCall> = slots
-        .into_iter()
-        .filter(|(_, slot)| !slot.name.is_empty())
-        .map(|(index, slot)| ToolCall {
-            id: if slot.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                slot.id
-            },
+        .into_values()
+        .filter(|slot| !slot.name.is_empty())
+        .map(|slot| ToolCall {
+            id: slot.id,
             name: slot.name,
             arguments: slot.arguments,
         })
@@ -1000,6 +892,16 @@ enum ResponsesTerminal {
     Incomplete,
 }
 
+// 缺少 item.id 的兼容端点仍可能提供 output_index。不同位置的重复 call_id
+// 必须分别保留给会话层校验，不能在聚合参数时被合并成一次有效调用。
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ResponseSlot {
+    Item(String),
+    Index(u32),
+    Call(String),
+    Unidentified(usize),
+}
+
 async fn consume_openai_responses(
     mut events: EventStream,
     idle_timeout: Duration,
@@ -1008,7 +910,9 @@ async fn consume_openai_responses(
     emitted: &mut bool,
 ) -> Result<ChatResponse, ProviderError> {
     let mut text = String::new();
-    let mut slots: BTreeMap<String, ToolSlot> = BTreeMap::new();
+    let mut slots: BTreeMap<ResponseSlot, ToolSlot> = BTreeMap::new();
+    // Item ID identifies fragments. Only output_index or first appearance determines order.
+    let mut order: Vec<(Option<u32>, ResponseSlot)> = Vec::new();
     let mut usage: Option<TokenUsage> = None;
     let mut terminal: Option<ResponsesTerminal> = None;
     let mut terminal_incomplete: Option<String> = None;
@@ -1062,10 +966,21 @@ async fn consume_openai_responses(
         if let Some(call) = piece.function_call_item() {
             let key = call
                 .item_id
-                .clone()
                 .filter(|value| !value.is_empty())
-                .or_else(|| call.call_id.clone().filter(|value| !value.is_empty()))
-                .unwrap_or_else(|| call.name.clone());
+                .map(ResponseSlot::Item)
+                .or_else(|| piece.output_index().map(ResponseSlot::Index))
+                .or_else(|| {
+                    call.call_id
+                        .clone()
+                        .filter(|id| !id.is_empty())
+                        .map(ResponseSlot::Call)
+                })
+                .unwrap_or(ResponseSlot::Unidentified(order.len()));
+            if let Some((index, _)) = order.iter_mut().find(|(_, id)| id == &key) {
+                *index = index.or(piece.output_index());
+            } else {
+                order.push((piece.output_index(), key.clone()));
+            }
             let slot = slots.entry(key).or_default();
             if let Some(id) = call.call_id.filter(|value| !value.is_empty()) {
                 slot.id = id;
@@ -1078,11 +993,15 @@ async fn consume_openai_responses(
             }
         }
         if let Some((item_id, delta)) = piece.function_call_arguments_delta() {
-            let slot = slots.entry(item_id.to_string()).or_default();
+            let slot = slots
+                .entry(ResponseSlot::Item(item_id.to_string()))
+                .or_default();
             slot.arguments.push_str(delta);
         }
         if let Some((item_id, arguments)) = piece.function_call_arguments_done() {
-            let slot = slots.entry(item_id.to_string()).or_default();
+            let slot = slots
+                .entry(ResponseSlot::Item(item_id.to_string()))
+                .or_default();
             slot.arguments = arguments.to_string();
         }
         if let Some(value) = piece.usage() {
@@ -1093,14 +1012,9 @@ async fn consume_openai_responses(
             if !calls.is_empty() {
                 terminal_calls = calls
                     .into_iter()
-                    .enumerate()
-                    .filter(|(_, call)| !call.name.is_empty())
-                    .map(|(index, call)| ToolCall {
-                        id: call
-                            .call_id
-                            .filter(|value| !value.is_empty())
-                            .or_else(|| call.item_id.filter(|value| !value.is_empty()))
-                            .unwrap_or_else(|| format!("call_{index}")),
+                    .filter(|call| !call.name.is_empty())
+                    .map(|call| ToolCall {
+                        id: call.call_id.unwrap_or_default(),
                         name: call.name,
                         arguments: call.arguments,
                     })
@@ -1135,29 +1049,31 @@ async fn consume_openai_responses(
             "stream closed before completion".to_owned(),
         ));
     };
-    // 没有增量文本但终态 response 带完整 output 文本时兜底（部分兼容网关只在 completed 给全文）。
-    if text.is_empty() {
-        if let Some(full_text) = terminal_text {
-            if !full_text.is_empty() {
+    if let Some(full_text) = terminal_text {
+        if let Some(suffix) = full_text.strip_prefix(&text) {
+            if !suffix.is_empty() {
                 *emitted = true;
-                sink.on_text(&full_text);
+                sink.on_text(suffix);
                 text = full_text;
             }
+        } else if matches!(terminal, ResponsesTerminal::Completed) {
+            return Err(ProviderError::Decode(
+                "Responses 终态正文与已输出的增量不一致".into(),
+            ));
         }
     }
     let tool_calls = if !terminal_calls.is_empty() {
         terminal_calls
     } else {
-        slots
-            .into_values()
+        if order.iter().all(|(index, _)| index.is_some()) {
+            order.sort_by_key(|(index, _)| *index);
+        }
+        order
+            .into_iter()
+            .filter_map(|(_, id)| slots.remove(&id))
             .filter(|slot| !slot.name.is_empty())
-            .enumerate()
-            .map(|(index, slot)| ToolCall {
-                id: if slot.id.is_empty() {
-                    format!("call_{index}")
-                } else {
-                    slot.id
-                },
+            .map(|slot| ToolCall {
+                id: slot.id,
                 name: slot.name,
                 arguments: slot.arguments,
             })
@@ -1302,17 +1218,16 @@ fn gemini_piece(event: &SseEvent) -> PieceResult {
         let tools = event
             .function_calls()
             .into_iter()
-            .enumerate()
-            .map(|(index, call)| {
+            .map(|call| {
                 PieceTool::Complete(ToolCall {
-                    id: call.id.unwrap_or_else(|| format!("call_{index}")),
+                    id: call.id.unwrap_or_default(),
                     name: call.name,
                     arguments: call.arguments,
                 })
             })
             .collect();
         Piece {
-            text: event.text().map(str::to_owned),
+            text: event.text(),
             reasoning: event.reasoning(),
             usage: event.usage().map(usage_from_gemini),
             finished: event.is_finished(),
@@ -1351,14 +1266,8 @@ fn validate_text_stream(result: &TextStreamResult, label: &str) -> Result<(), Pr
 fn flush_current_tool(current: &mut Option<ToolSlot>, calls: &mut Vec<ToolCall>) {
     if let Some(slot) = current.take() {
         if !slot.name.is_empty() {
-            let index = calls.len();
-            let id = if slot.id.is_empty() {
-                format!("call_{index}")
-            } else {
-                slot.id
-            };
             calls.push(ToolCall {
-                id,
+                id: slot.id,
                 name: slot.name,
                 arguments: slot.arguments,
             });
@@ -1379,6 +1288,7 @@ async fn consume_text_stream(
     let mut stop_reason: Option<String> = None;
     let mut tool_calls: Vec<ToolCall> = Vec::new();
     let mut current_tool: Option<ToolSlot> = None;
+    let mut missing_gemini_ids = Vec::new();
     let mut finished = false;
 
     loop {
@@ -1434,6 +1344,9 @@ async fn consume_text_stream(
                     flush_current_tool(&mut current_tool, &mut tool_calls);
                 }
                 PieceTool::Complete(call) => {
+                    if call.id.is_empty() {
+                        missing_gemini_ids.push(tool_calls.len());
+                    }
                     tool_calls.push(call);
                 }
             }
@@ -1456,6 +1369,22 @@ async fn consume_text_stream(
         return Err(ProviderError::Stream(
             "stream closed before completion".to_owned(),
         ));
+    }
+    // Gemini permits omitted IDs. Reserve all explicit IDs, including those in later events.
+    if !missing_gemini_ids.is_empty() {
+        let mut used: std::collections::HashSet<_> =
+            tool_calls.iter().map(|c| c.id.clone()).collect();
+        let mut next = 0;
+        for index in missing_gemini_ids {
+            loop {
+                let id = format!("call_{next}");
+                next += 1;
+                if used.insert(id.clone()) {
+                    tool_calls[index].id = id;
+                    break;
+                }
+            }
+        }
     }
     Ok(TextStreamResult {
         text,
@@ -1486,7 +1415,7 @@ fn classify_transport_error(error: TransportError) -> ProviderError {
         TransportError::Timeout(message) => {
             ProviderError::Transport(format!("请求超时：{message}"))
         }
-        TransportError::Sse(message) => ProviderError::Transport(message),
+        TransportError::Sse(message) => ProviderError::Decode(message),
     }
 }
 
@@ -1551,12 +1480,18 @@ fn classify_provider_error_fields(
     let kind_lower = kind.unwrap_or_default().to_ascii_lowercase();
     let status_lower = status_text.unwrap_or_default().to_ascii_lowercase();
 
+    let quota_exhausted = |value: &str| {
+        matches!(
+            value,
+            "insufficient_quota" | "credit_balance_exhausted" | "organization_usage_limit_exceeded"
+        )
+    };
+    if quota_exhausted(&code_lower) || quota_exhausted(&kind_lower) {
+        return Some(ProviderError::QuotaExceeded(message));
+    }
     match code_lower.as_str() {
         "context_length_exceeded" => {
             return Some(ProviderError::ContextWindowExceeded(message));
-        }
-        "insufficient_quota" | "credit_balance_exhausted" | "organization_usage_limit_exceeded" => {
-            return Some(ProviderError::QuotaExceeded(message));
         }
         "content_policy_violation" => {
             return Some(ProviderError::ContentPolicyViolation(message));
@@ -2762,5 +2697,9 @@ mod tests {
             .complete(&request(), &cancel, &mut sink)
             .expect("chat 端点 mock 应成功");
         assert!(transport.urls()[0].ends_with("/chat/completions"));
+    }
+    mod regressions {
+        use super::*;
+        include!("provider_regressions.rs");
     }
 }

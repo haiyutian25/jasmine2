@@ -23,7 +23,8 @@ dependencies {
     implementation(project(":core:datastore"))
     implementation(project(":core:workmanager"))
     implementation(project(":core:logger"))
-    implementation("com.tencent.bqlog:android:2.+")
+    implementation(libs.bqlog.android)
+    implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.datastore.preferences)
@@ -33,7 +34,9 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    implementation(libs.jna) {
+        artifact { type = "aar" }
+    }
     ksp(libs.androidx.room.compiler)
     ksp(libs.androidx.hilt.compiler)
     testFixturesImplementation(project(":core:common"))

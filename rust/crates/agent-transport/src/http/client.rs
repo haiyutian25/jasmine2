@@ -80,7 +80,7 @@ impl HttpClient {
 
     /// 流式 POST：连接建立后把响应体交给 SSE 解析，边到边解。
     ///
-    /// 非 2xx 时先把整段错误体读出来再返回错误（同样受 `request_timeout` 约束），
+    /// 非 2xx 时仅读取有界错误摘要（同样受 `request_timeout` 约束），
     /// 并解析 `Retry-After` 头供上层退避。
     pub async fn post_stream(
         &self,
@@ -94,7 +94,7 @@ impl HttpClient {
             .headers(to_header_map(headers)?)
             .json(body)
             .send();
-        let response = match tokio::time::timeout(self.request_timeout, request).await {
+        let mut response = match tokio::time::timeout(self.request_timeout, request).await {
             Ok(result) => result?,
             Err(_) => {
                 return Err(TransportError::Timeout(format!(
@@ -111,10 +111,18 @@ impl HttpClient {
                 .and_then(|value| value.to_str().ok())
                 .and_then(parse_retry_after_ms);
             // 与 codex 一致：诊断错误体读取失败时不让它掩盖 HTTP 状态与 Retry-After。
-            let text = match tokio::time::timeout(self.request_timeout, response.text()).await {
-                Ok(Ok(text)) => text,
-                _ => String::new(),
-            };
+            let mut prefix = Vec::new();
+            let _ = tokio::time::timeout(self.request_timeout, async {
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    let remaining = 2049 - prefix.len();
+                    prefix.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+                    if prefix.len() >= 2049 {
+                        break;
+                    }
+                }
+            })
+            .await;
+            let text = String::from_utf8_lossy(&prefix);
             return Err(TransportError::Status {
                 status,
                 body: truncate_body(&text),

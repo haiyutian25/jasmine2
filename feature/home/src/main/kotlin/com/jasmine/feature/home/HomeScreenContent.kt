@@ -1090,16 +1090,16 @@ private fun LeftRuleContent(lineColor: Color, content: @Composable () -> Unit) {
 
 @Composable
 private fun ThoughtSection(message: ChatMessageUi, fgColor: Color, mutedColor: Color, lineColor: Color) {
-    val running = message.reasoningSeconds == null
+    val running = message.isThinking
     // 已完成的思考重新进入页面时默认折叠，避免从设置返回时先展开再折叠
     var expanded by rememberSaveable(message.id) { mutableStateOf(running) }
     var wasRunning by remember(message.id) { mutableStateOf(running) }
-    LaunchedEffect(message.reasoningSeconds) {
-        if (message.reasoningSeconds != null && wasRunning) {
-            wasRunning = false
+    LaunchedEffect(running) {
+        if (!running && wasRunning) {
             delay(350)
             expanded = false
         }
+        wasRunning = running
     }
     Column {
         Row(
@@ -1116,7 +1116,8 @@ private fun ThoughtSection(message: ChatMessageUi, fgColor: Color, mutedColor: C
             if (running) {
                 ShimmerText("思考中…", mutedColor, fgColor)
             } else {
-                Text("已思考 ${message.reasoningSeconds} 秒", color = mutedColor, fontSize = 14.sp)
+                val label = message.reasoningSeconds?.let { "已思考 $it 秒" } ?: "思考过程"
+                Text(label, color = mutedColor, fontSize = 14.sp)
             }
         }
         if (expanded) {

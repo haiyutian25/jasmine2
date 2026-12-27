@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import com.jasmine.core.common.AppError
 import com.jasmine.core.common.AppResult
 import com.jasmine.core.common.IoDispatcher
@@ -161,6 +162,7 @@ class CrashLogRepositoryImpl @Inject constructor(
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun saveViaMediaStore(fileName: String, content: String) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {

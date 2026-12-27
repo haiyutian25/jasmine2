@@ -10,6 +10,8 @@ exceptions:
   SwallowedException:
     active: true
     excludes:
+      # UniFFI generates the Cleaner fallback and best-effort disposal.
+      - '**/uniffi/agent_ffi/agent_ffi.kt'
       - '**/HandlePendingEffects.kt'
     ignoredExceptionTypes:
       - '.*CancellationException'

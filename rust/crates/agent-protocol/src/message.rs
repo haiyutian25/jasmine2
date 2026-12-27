@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 对话参与者角色，序列化为 OpenAI 兼容的小写字符串。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     System,
@@ -28,7 +28,7 @@ impl std::fmt::Display for Role {
 }
 
 /// 一次工具调用：模型给出的调用 ID、函数名与原始 JSON 参数文本。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -36,7 +36,7 @@ pub struct ToolCall {
 }
 
 /// 一条消息。`timestamp_ms` 便于上层做审计与遥测对齐。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
@@ -45,6 +45,11 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default)]
     pub tool_call_id: Option<String>,
+    /// Display metadata is separate from the protocol body. Old history has neither flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_is_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_truncated: Option<bool>,
     /// 助手消息的思考内容原文（OpenAI/DeepSeek 的 `reasoning_content`）。
     /// 带工具的历史轮次需要原样回传给模型（否则 DeepSeek 思考模式会返回 400）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -59,6 +64,8 @@ impl Message {
             timestamp_ms: now_millis(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+            tool_is_error: None,
+            tool_truncated: None,
             reasoning_content: None,
         }
     }

@@ -28,14 +28,18 @@ internal object HomeReducer {
         is HomeMutation.ChatDeltaReceived -> updateMessage(state, mutation.id) { message ->
             when (mutation.kind) {
                 ChatDeltaKind.TEXT -> message.copy(content = message.content + mutation.text)
-                ChatDeltaKind.REASONING -> message.copy(reasoning = message.reasoning + mutation.text)
+                ChatDeltaKind.REASONING -> message.copy(
+                    reasoning = message.reasoning + mutation.text,
+                    reasoningSeconds = null,
+                )
             }
         }
         is HomeMutation.ChatReasoningFinished -> updateMessage(state, mutation.id) {
             it.copy(reasoningSeconds = mutation.seconds)
         }
         is HomeMutation.ChatToolStarted -> updateMessage(state, mutation.id) { message ->
-            if (!message.isStreaming || message.toolCards.any { it.callId == mutation.callId }) {
+            // 调用 ID 只在同一组内唯一，下一组可以复用已结束的 ID。
+            if (!message.isStreaming || message.toolCards.any { it.isRunning && it.callId == mutation.callId }) {
                 return@updateMessage message
             }
             message.copy(

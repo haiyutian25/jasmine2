@@ -12,8 +12,8 @@ use agent_models::{
 };
 use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
 use agent_runtime::{
-    BASE_INSTRUCTIONS, HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener,
-    ToolRegistry, check_session_ready, run_session_with_history_persisting, verify_artifact,
+    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
+    check_session_ready, run_session_with_history_persisting, verify_artifact,
 };
 use agent_transport::{HttpClient, HttpConfig};
 use agent_usage::{
@@ -108,6 +108,9 @@ pub struct FfiMessage {
     pub content: String,
     pub tool_calls: Vec<FfiToolCall>,
     pub tool_call_id: Option<String>,
+    pub tool_is_error: Option<bool>,
+    pub tool_truncated: Option<bool>,
+    pub reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -977,6 +980,7 @@ impl AgentRuntime {
                 &sink,
             );
             let mut context_snapshot = None;
+            let mut save_error = sink.take_error();
             if let Some(latest) = outcome.latest_usage {
                 let used = latest.prompt_tokens as i64;
                 let input = &outcome.messages[..outcome.usage_message_count];
@@ -1019,28 +1023,30 @@ impl AgentRuntime {
                 let mut cache = usage_cache
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
-                if store.append_turn_usage(&sink.turn, fact).is_ok() {
+                if let Err(error) = store.append_turn_usage(&sink.turn, fact) {
+                    save_error.get_or_insert(error);
+                } else {
                     cache.invalidate_context_size(&conversation_id, now);
                     let entry = cache.update(&conversation_id, &update, now);
                     context_snapshot = to_context_usage_snapshot(&conversation_id, &entry)
                         .map(context_snapshot_to_ffi);
                 }
+            } else if let Err(error) = store.finish_turn(&sink.turn) {
+                save_error.get_or_insert(error);
             }
             if let Some(snapshot) = &context_snapshot {
                 listener.on_context_usage(snapshot.clone());
             }
-            match outcome.result {
-                Ok(()) => {
-                    if let Some(error) = sink.take_error() {
-                        listener.on_error("E_CONVERSATION_SAVE".to_string(), error);
-                    }
-                    listener.on_finished();
-                }
-                Err(error) => {
-                    listener.on_error(error.code, error.message);
-                    listener.on_finished();
-                }
+            match (outcome.result, save_error) {
+                (Ok(()), None) => {}
+                (Ok(()), Some(error)) => listener.on_error("E_CONVERSATION_SAVE".into(), error),
+                (Err(error), None) => listener.on_error(error.code, error.message),
+                (Err(error), Some(save)) => listener.on_error(
+                    error.code,
+                    format!("{}\n会话保存失败：{save}", error.message),
+                ),
             }
+            listener.on_finished();
         });
 
         Ok(handle)
@@ -1067,6 +1073,9 @@ fn message_to_ffi(message: agent_protocol::Message) -> FfiMessage {
             })
             .collect(),
         tool_call_id: message.tool_call_id,
+        tool_is_error: message.tool_is_error,
+        tool_truncated: message.tool_truncated,
+        reasoning_content: message.reasoning_content,
     }
 }
 
@@ -1096,7 +1105,9 @@ fn conversation_to_ffi(mut conversation: Conversation) -> FfiConversation {
                     }
                     true
                 });
-                !message.content.is_empty() || !message.tool_calls.is_empty()
+                !message.content.is_empty()
+                    || !message.tool_calls.is_empty()
+                    || message.reasoning_content.is_some()
             }
             agent_protocol::Role::Tool => !message
                 .tool_call_id
@@ -1284,6 +1295,7 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_runtime::BASE_INSTRUCTIONS;
 
     fn temp_storage(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
@@ -1823,15 +1835,20 @@ mod tests {
     /// FFI 冒烟：用本地假模型服务跑通会话启动 → 流式输出 → 工具调用 → 隔离结果 → 最终回答。
     #[test]
     fn session_streams_tool_call_and_final_answer_end_to_end() {
-        check_tool_session(false);
+        check_tool_session(false, false);
     }
 
     #[test]
     fn component_lookup_is_internal_in_both_live_and_restored_chat() {
-        check_tool_session(true);
+        check_tool_session(true, false);
     }
 
-    fn check_tool_session(include_lookup: bool) {
+    #[test]
+    fn cancelling_partial_reply_restores_only_committed_tool_group_after_restart() {
+        check_tool_session(false, true);
+    }
+
+    fn check_tool_session(include_lookup: bool, cancel_reply: bool) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
         use std::sync::Mutex;
@@ -1840,6 +1857,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let requests_for_server = Arc::clone(&requests);
+        let (release, wait_for_cancel) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let responses = [
                 concat!(
@@ -1858,6 +1876,9 @@ mod tests {
             ];
             for (i, body) in responses.into_iter().enumerate() {
                 let mut body = body.to_string();
+                if cancel_reply && i == 1 {
+                    body = "data: {\"choices\":[{\"delta\":{\"content\":\"未完成\"}}]}\n\n".into();
+                }
                 if include_lookup && i == 0 {
                     let lookup = serde_json::json!({
                         "choices": [{"delta": {"tool_calls": [{"index":1,"id":"doc_1","type":"function",
@@ -1907,6 +1928,10 @@ mod tests {
                 );
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
+                if cancel_reply && i == 1 {
+                    // 保持连接打开，确保取消由宿主触发，而非服务端 EOF。
+                    let _ = wait_for_cancel.recv_timeout(std::time::Duration::from_secs(15));
+                }
             }
         });
 
@@ -1915,8 +1940,9 @@ mod tests {
         artifact.runtime.loop_decl.max_model_calls = 2;
         let artifact = artifact.finalize();
 
+        let storage = temp_storage("e2e");
         let runtime =
-            AgentRuntime::from_bytes(&artifact.canonical_bytes(), temp_storage("e2e")).unwrap();
+            AgentRuntime::from_bytes(&artifact.canonical_bytes(), storage.clone()).unwrap();
         let conversation_id = runtime.store.new_conversation_id();
         runtime
             .store
@@ -1952,11 +1978,49 @@ mod tests {
                     events.push(SessionEvent::Finished);
                     break;
                 }
-                Ok(event) => events.push(event),
+                Ok(event) => {
+                    if matches!(&event, SessionEvent::Delta(FfiDeltaKind::Text, text) if text == "未完成")
+                    {
+                        handle.cancel();
+                    }
+                    events.push(event);
+                }
                 Err(error) => panic!("等待会话结束超时：{error}，已收到 {events:?}"),
             }
         }
+        drop(release);
         server.join().unwrap();
+
+        if cancel_reply {
+            assert!(handle.is_cancelled());
+            let errors: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    SessionEvent::Error(code, _) => Some(code.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(errors, ["E_CANCELLED"]);
+            drop(runtime);
+            let root = storage.join("conversations");
+            assert!(!root.join(format!("{conversation_id}.turn")).exists());
+            let restored = ConversationStore::new(root)
+                .unwrap()
+                .load(&conversation_id)
+                .unwrap();
+            assert_eq!(restored.messages.len(), 5);
+            assert_eq!(restored.messages[2].content, "调用 echo 工具");
+            assert_eq!(
+                restored.messages[3].reasoning_content.as_deref(),
+                Some("先想一想")
+            );
+            assert_eq!(restored.messages[3].tool_calls[0].id, "call_1");
+            assert_eq!(restored.messages[4].tool_call_id.as_deref(), Some("call_1"));
+            assert!(restored.messages[4].content.contains("hello tool"));
+            assert!(restored.context_usage.is_empty());
+            let _ = std::fs::remove_dir_all(storage);
+            return;
+        }
 
         assert!(
             events.iter().any(|event| matches!(
@@ -2057,6 +2121,19 @@ mod tests {
         assert_eq!(summaries[0].id, conversation_id);
         assert_eq!(summaries[0].title, "之前的问题");
         let stored = runtime.get_conversation(conversation_id.clone()).unwrap();
+        let assistant = stored
+            .messages
+            .iter()
+            .find(|m| !m.tool_calls.is_empty())
+            .unwrap();
+        assert_eq!(assistant.reasoning_content.as_deref(), Some("先想一想"));
+        let result = stored
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("call_1"))
+            .unwrap();
+        assert_eq!(result.tool_is_error, Some(false));
+        assert_eq!(result.tool_truncated, Some(false));
         assert!(
             stored
                 .messages

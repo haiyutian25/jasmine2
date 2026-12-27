@@ -16,6 +16,7 @@ use super::event::SseEvent;
 pub struct SseParser {
     /// 尚未组成一行的字节。
     buf: Vec<u8>,
+    event_bytes: usize,
     /// 正在累积的事件。
     pending: Pending,
 }
@@ -57,24 +58,43 @@ impl SseParser {
         Self::default()
     }
 
-    /// 喂一段字节，返回这段字节里已经凑齐的事件。
+    /// 兼容已有的内存解析调用。网络流必须使用可上报超限的 try_push。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        self.buf.extend_from_slice(chunk);
+        self.try_push(chunk).unwrap_or_default()
+    }
+
+    /// 每个未完成的事件最多 4 MiB。只搜索新到的字节，不重复扫描分块长行。
+    pub fn try_push(&mut self, chunk: &[u8]) -> crate::TransportResult<Vec<SseEvent>> {
+        const LIMIT: usize = 4 * 1024 * 1024;
         let mut events = Vec::new();
-        // 逐行消费：找到 `\n` 就取出一行，剩下的留到下次
-        let mut start = 0usize;
-        while let Some(offset) = self.buf[start..].iter().position(|b| *b == b'\n') {
-            let end = start + offset;
-            let line = self.decode_line(start, end);
-            self.handle_line(&line, &mut events);
-            start = end + 1;
+        for part in chunk.split_inclusive(|b| *b == b'\n') {
+            if part.len() > LIMIT - self.event_bytes {
+                self.finish();
+                return Err(crate::TransportError::Sse("单个 SSE 事件超过 4 MiB".into()));
+            }
+            self.event_bytes += part.len();
+            self.buf.extend_from_slice(part);
+            if part.last() == Some(&b'\n') {
+                let line_bytes = self.buf.len();
+                let line = self.decode_line(0, self.buf.len() - 1);
+                self.buf.clear();
+                if line.is_empty() || line.starts_with(':') {
+                    // 心跳不会进入 pending，不能让它们耗尽内容预算。
+                    if line.is_empty() {
+                        self.event_bytes = 0;
+                    } else {
+                        self.event_bytes = self.event_bytes.saturating_sub(line_bytes);
+                    }
+                }
+                self.handle_line(&line, &mut events);
+            }
         }
-        self.buf.drain(..start);
-        events
+        Ok(events)
     }
 
     /// 流结束时调用：若还有没被空行收尾的数据，按规范不派发，直接丢弃。
     pub fn finish(&mut self) {
+        self.event_bytes = 0;
         self.buf.clear();
         self.pending.reset();
     }
@@ -131,6 +151,26 @@ impl SseParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounds_incomplete_events_and_resets_after_error() {
+        let mut parser = SseParser::new();
+        let chunk = vec![b'x'; 64 * 1024];
+        for _ in 0..64 {
+            assert!(parser.try_push(&chunk).unwrap().is_empty());
+        }
+        assert!(parser.try_push(b"x").is_err());
+        assert_eq!(parser.try_push(b"data: ok\n\n").unwrap()[0].data, "ok");
+    }
+
+    #[test]
+    fn heartbeat_comments_do_not_accumulate_event_budget() {
+        let mut parser = SseParser::new();
+        for _ in 0..100_000 {
+            assert!(parser.try_push(b": keep-alive\r\n").unwrap().is_empty());
+        }
+        assert_eq!(parser.try_push(b"data: ok\r\n\r\n").unwrap()[0].data, "ok");
+    }
 
     #[test]
     fn parses_single_event() {

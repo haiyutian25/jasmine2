@@ -35,7 +35,7 @@ mod tests {
         ))
         .unwrap()
         .unwrap();
-        assert_eq!(chunk.text(), Some("你好"));
+        assert_eq!(chunk.text().as_deref(), Some("你好"));
         assert!(!chunk.is_finished());
     }
 
@@ -47,7 +47,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(chunk.is_finished());
-        assert_eq!(chunk.text(), None);
+        assert_eq!(chunk.text().as_deref(), None);
     }
 
     #[test]
@@ -65,7 +65,7 @@ mod tests {
         ))
         .unwrap()
         .unwrap();
-        assert_eq!(chunk.text(), Some("正文"));
+        assert_eq!(chunk.text().as_deref(), Some("正文"));
         assert_eq!(chunk.reasoning().as_deref(), Some("思考"));
 
         let chunk = decode(&event(

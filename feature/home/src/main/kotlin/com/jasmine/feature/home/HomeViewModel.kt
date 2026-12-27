@@ -316,11 +316,13 @@ internal class HomeViewModel @Inject constructor(
                             id = messageIds.getAndIncrement(),
                             role = turn.role,
                             content = turn.content,
+                            reasoning = turn.reasoning,
                             toolCards = turn.toolCalls.map { tool ->
                                 ChatToolCardUi(
                                     callId = tool.callId,
                                     name = tool.name,
-                                    detail = tool.output?.takeIf { it.isNotBlank() } ?: tool.arguments,
+                                    detail = (tool.output ?: tool.arguments) +
+                                        if (tool.truncated) "\n（已截断）" else "",
                                     status = when {
                                         tool.isError -> ToolStatus.FAILED
                                         tool.output == null -> ToolStatus.INCOMPLETE

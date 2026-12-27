@@ -5,5 +5,5 @@ plugins {
 
 dependencies {
     implementation(project(":core:common"))
-    implementation("com.tencent.bqlog:android:2.+")
+    implementation(libs.bqlog.android)
 }

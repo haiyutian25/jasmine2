@@ -13,6 +13,7 @@ data class ChatToolRecord(
     val arguments: String,
     val output: String? = null,
     val isError: Boolean = false,
+    val truncated: Boolean = false,
 )
 
 /** 一轮对话内容（含助手工具调用记录，用于展示与恢复）。 */
@@ -20,6 +21,7 @@ data class ChatTurn(
     val role: ChatRole,
     val content: String,
     val toolCalls: List<ChatToolRecord> = emptyList(),
+    val reasoning: String = "",
 )
 
 /** 历史会话摘要（由 Rust 会话存储提供，侧边栏列表展示）。 */

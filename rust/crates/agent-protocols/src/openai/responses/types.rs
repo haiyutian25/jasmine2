@@ -30,11 +30,15 @@ pub(crate) enum StreamEvent {
     OutputItemAdded {
         #[serde(default)]
         item: Option<OutputItem>,
+        #[serde(default)]
+        output_index: Option<u32>,
     },
     #[serde(rename = "response.output_item.done")]
     OutputItemDone {
         #[serde(default)]
         item: Option<OutputItem>,
+        #[serde(default)]
+        output_index: Option<u32>,
     },
     #[serde(rename = "response.function_call_arguments.delta")]
     FunctionCallArgumentsDelta {

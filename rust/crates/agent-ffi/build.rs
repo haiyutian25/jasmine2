@@ -41,10 +41,12 @@ fn main() {
                         "cargo:rerun-if-changed={}",
                         module_dir.join("module.toml").display()
                     );
-                    println!(
-                        "cargo:rerun-if-changed={}",
-                        module_dir.join("Cargo.toml").display()
-                    );
+                    // 纯声明模块没有 Cargo.toml，监听不存在的文件会让每次构建失效。
+                    // 上层目录监听已经覆盖后续新增文件。
+                    let cargo = module_dir.join("Cargo.toml");
+                    if cargo.is_file() {
+                        println!("cargo:rerun-if-changed={}", cargo.display());
+                    }
                 }
             }
         }

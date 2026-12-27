@@ -19,6 +19,8 @@ members = [
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
+# Core crates retain their 1.85 baseline. The locked UniFFI dependencies require
+# Rust 1.86 for agent-ffi and 1.88 for the full workspace (uniffi-bindgen).
 rust-version = "1.85"
 
 [workspace.dependencies]
