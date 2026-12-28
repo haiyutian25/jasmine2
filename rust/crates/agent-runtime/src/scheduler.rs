@@ -1,5 +1,5 @@
 //! 工具按声明调度。只有连续的只读、幂等、可并行调用可以重叠。
-use crate::{RuntimeError, SessionListener, ToolRegistry, truncate_tokens};
+use crate::{RuntimeError, SessionListener, ToolRegistry};
 use agent_core::{
     CancelToken, Json, RuntimeContract, ToolContext, ToolError, ToolHandler, permissions_allow,
     validate_instance,
@@ -14,22 +14,19 @@ use tokio::sync::Semaphore;
 
 pub(crate) struct ToolOutcome {
     pub body: String,
-    pub truncated: bool,
     pub is_error: bool,
 }
 
 impl ToolOutcome {
-    fn error(error: ToolError, limit: usize) -> Self {
-        let (message, truncated) = truncate_tokens(&error.to_string(), limit);
+    fn error(error: ToolError) -> Self {
         let body = Json::obj([
             ("ok", Json::Bool(false)),
             ("error_code", Json::str(error.code())),
-            ("error", Json::str(message)),
+            ("error", Json::str(error.to_string())),
         ])
         .canonical_string();
         Self {
             body,
-            truncated,
             is_error: true,
         }
     }
@@ -158,14 +155,13 @@ impl<'a> ToolScheduler<'a> {
     ) -> Result<Vec<ToolOutcome>, RuntimeError> {
         let mut outcomes = Vec::with_capacity(jobs.len());
         let mut pending = jobs.into_iter().peekable();
-        let limit = self.contract.loop_decl.max_tool_output_tokens as usize;
         while let Some(next) = pending.next() {
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
             match next {
-                Err(error) => outcomes.push(ToolOutcome::error(error, limit)),
-                Ok(job) if !job.parallel => outcomes.push(self.run_one(job, cancel, limit).await?),
+                Err(error) => outcomes.push(ToolOutcome::error(error)),
+                Ok(job) if !job.parallel => outcomes.push(self.run_one(job, cancel).await?),
                 Ok(job) => {
                     let mut batch = vec![job];
                     while let Some(Ok(job)) = pending.next_if(|n| matches!(n, Ok(j) if j.parallel))
@@ -173,7 +169,7 @@ impl<'a> ToolScheduler<'a> {
                         batch.push(job);
                     }
                     let results = stream::iter(batch)
-                        .map(|j| self.run_one(j, cancel, limit))
+                        .map(|j| self.run_one(j, cancel))
                         .buffered(self.contract.loop_decl.max_parallel_tools as usize)
                         .try_collect::<Vec<_>>()
                         .await?;
@@ -184,12 +180,7 @@ impl<'a> ToolScheduler<'a> {
         Ok(outcomes)
     }
 
-    async fn run_one(
-        &self,
-        job: Job,
-        cancel: &CancelToken,
-        limit: usize,
-    ) -> Result<ToolOutcome, RuntimeError> {
+    async fn run_one(&self, job: Job, cancel: &CancelToken) -> Result<ToolOutcome, RuntimeError> {
         let child = cancel.child();
         let token = child.clone();
         let gate = Arc::clone(&self.registry.execution_gate);
@@ -224,19 +215,29 @@ impl<'a> ToolScheduler<'a> {
         };
         match result {
             Err(ToolError::Cancelled) => Err(cancelled()),
-            Err(error) => Ok(ToolOutcome::error(error, limit)),
-            Ok(output) => {
-                let (body, truncated) = truncate_tokens(&output.content, limit);
-                Ok(ToolOutcome {
-                    body,
-                    truncated,
-                    is_error: false,
-                })
-            }
+            Err(error) => Ok(ToolOutcome::error(error)),
+            Ok(output) => Ok(ToolOutcome {
+                body: output.content,
+                is_error: false,
+            }),
         }
     }
 }
 
 fn cancelled() -> RuntimeError {
     RuntimeError::new("E_CANCELLED", "会话已取消")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_long_structured_tool_errors() {
+        let message = format!("{}结尾", "错误".repeat(5000));
+        let outcome = ToolOutcome::error(ToolError::Other(message.clone()));
+        let body = Json::parse(&outcome.body).unwrap();
+        assert_eq!(body.get("error").unwrap().as_str(), Some(message.as_str()));
+        assert!(outcome.is_error);
+    }
 }

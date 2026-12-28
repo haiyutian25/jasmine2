@@ -14,7 +14,7 @@ use futures_util::{Stream, StreamExt, stream};
 use std::collections::VecDeque;
 use std::pin::Pin;
 
-/// 已解析的 SSE 事件流，传输失败或事件超限时返回错误。
+/// 已解析的 SSE 事件流，传输失败时返回错误。
 pub type EventStream = Pin<Box<dyn Stream<Item = TransportResult<SseEvent>> + Send>>;
 
 /// 把字节流（例如 `reqwest::Response::bytes_stream()`）变成事件流。
@@ -33,10 +33,7 @@ where
                     return Some((Ok(event), (bytes, parser, queue)));
                 }
                 match bytes.next().await {
-                    Some(Ok(chunk)) => match parser.try_push(&chunk) {
-                        Ok(events) => queue.extend(events),
-                        Err(error) => return Some((Err(error), (bytes, parser, queue))),
-                    },
+                    Some(Ok(chunk)) => queue.extend(parser.push(&chunk)),
                     Some(Err(error)) => {
                         return Some((Err(TransportError::Network(error)), (bytes, parser, queue)));
                     }

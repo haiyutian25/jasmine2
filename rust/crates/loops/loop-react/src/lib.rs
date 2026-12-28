@@ -17,7 +17,8 @@ mod tests {
         let config = manifest.loop_config.expect("Loop 模块必须声明 [loop]");
         config.validate().unwrap();
         assert!(config.require_final_answer);
-        assert_eq!(config.max_model_calls, config.max_tool_rounds + 1);
+        assert_eq!(config.max_parallel_tools, 4);
+        assert_eq!(config.tool_timeout_ms, 60_000);
         assert!(
             manifest
                 .prompts

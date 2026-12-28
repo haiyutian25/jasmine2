@@ -16,7 +16,6 @@ use super::event::SseEvent;
 pub struct SseParser {
     /// 尚未组成一行的字节。
     buf: Vec<u8>,
-    event_bytes: usize,
     /// 正在累积的事件。
     pending: Pending,
 }
@@ -58,63 +57,41 @@ impl SseParser {
         Self::default()
     }
 
-    /// 兼容已有的内存解析调用。网络流必须使用可上报超限的 try_push。
+    /// 只搜索新到的字节，不重复扫描分块长行。
     pub fn push(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        self.try_push(chunk).unwrap_or_default()
-    }
-
-    /// 每个未完成的事件最多 4 MiB。只搜索新到的字节，不重复扫描分块长行。
-    pub fn try_push(&mut self, chunk: &[u8]) -> crate::TransportResult<Vec<SseEvent>> {
-        const LIMIT: usize = 4 * 1024 * 1024;
         let mut events = Vec::new();
         for part in chunk.split_inclusive(|b| *b == b'\n') {
-            if part.len() > LIMIT - self.event_bytes {
-                self.finish();
-                return Err(crate::TransportError::Sse("单个 SSE 事件超过 4 MiB".into()));
-            }
-            self.event_bytes += part.len();
-            self.buf.extend_from_slice(part);
-            if part.last() == Some(&b'\n') {
-                let line_bytes = self.buf.len();
-                let line = self.decode_line(0, self.buf.len() - 1);
-                self.buf.clear();
-                if line.is_empty() || line.starts_with(':') {
-                    // 心跳不会进入 pending，不能让它们耗尽内容预算。
-                    if line.is_empty() {
-                        self.event_bytes = 0;
-                    } else {
-                        self.event_bytes = self.event_bytes.saturating_sub(line_bytes);
-                    }
-                }
-                self.handle_line(&line, &mut events);
-            }
+            let Some(end) = part.strip_suffix(b"\n") else {
+                self.buf.extend_from_slice(part);
+                continue;
+            };
+            let line = if self.buf.is_empty() {
+                end
+            } else {
+                self.buf.extend_from_slice(end);
+                &self.buf[..]
+            };
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            self.pending
+                .handle_line(&String::from_utf8_lossy(line), &mut events);
+            self.buf.clear();
         }
-        Ok(events)
+        events
     }
 
     /// 流结束时调用：若还有没被空行收尾的数据，按规范不派发，直接丢弃。
     pub fn finish(&mut self) {
-        self.event_bytes = 0;
         self.buf.clear();
         self.pending.reset();
     }
+}
 
-    fn decode_line(&self, start: usize, end: usize) -> String {
-        let mut bytes = &self.buf[start..end];
-        if let Some(last) = bytes.last() {
-            if *last == b'\r' {
-                bytes = &bytes[..bytes.len() - 1];
-            }
-        }
-        // 到这里一定是一个完整行，UTF-8 不会在中间被切断
-        String::from_utf8_lossy(bytes).into_owned()
-    }
-
+impl Pending {
     fn handle_line(&mut self, line: &str, events: &mut Vec<SseEvent>) {
         if line.is_empty() {
-            if !self.pending.is_empty() {
-                let event = self.pending.take();
-                self.pending.reset();
+            if !self.is_empty() {
+                let event = self.take();
+                self.reset();
                 events.push(event);
             }
             return;
@@ -129,17 +106,17 @@ impl SseParser {
         };
         match field {
             "data" => {
-                if self.pending.has_data {
-                    self.pending.data.push('\n');
+                if self.has_data {
+                    self.data.push('\n');
                 }
-                self.pending.data.push_str(value);
-                self.pending.has_data = true;
+                self.data.push_str(value);
+                self.has_data = true;
             }
-            "event" => self.pending.event = Some(value.to_owned()),
-            "id" => self.pending.id = Some(value.to_owned()),
+            "event" => self.event = Some(value.to_owned()),
+            "id" => self.id = Some(value.to_owned()),
             "retry" => {
                 if let Ok(millis) = value.parse::<u64>() {
-                    self.pending.retry = Some(millis);
+                    self.retry = Some(millis);
                 }
             }
             // 未知字段按规范忽略
@@ -153,23 +130,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounds_incomplete_events_and_resets_after_error() {
+    fn large_tool_arguments_survive_split_lines_and_following_events() {
         let mut parser = SseParser::new();
-        let chunk = vec![b'x'; 64 * 1024];
-        for _ in 0..64 {
-            assert!(parser.try_push(&chunk).unwrap().is_empty());
+        let data = format!(r#"{{"arguments":"{}结尾"}}"#, "x".repeat(4 * 1024 * 1024));
+        assert!(parser.push(b"data: ").is_empty());
+        for chunk in data.as_bytes().chunks(65536) {
+            assert!(parser.push(chunk).is_empty());
         }
-        assert!(parser.try_push(b"x").is_err());
-        assert_eq!(parser.try_push(b"data: ok\n\n").unwrap()[0].data, "ok");
-    }
-
-    #[test]
-    fn heartbeat_comments_do_not_accumulate_event_budget() {
-        let mut parser = SseParser::new();
-        for _ in 0..100_000 {
-            assert!(parser.try_push(b": keep-alive\r\n").unwrap().is_empty());
-        }
-        assert_eq!(parser.try_push(b"data: ok\r\n\r\n").unwrap()[0].data, "ok");
+        let events = parser.push(b"\r\n\r\ndata: ok\n\n");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].data, data);
+        assert_eq!(events[1].data, "ok");
     }
 
     #[test]

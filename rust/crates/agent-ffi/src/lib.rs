@@ -80,8 +80,6 @@ pub struct AssemblyPreview {
     pub has_model: bool,
     pub model_protocols: Vec<String>,
     pub model_credential: Option<String>,
-    pub max_model_calls: u32,
-    pub max_tool_rounds: u32,
     pub require_final_answer: bool,
 }
 
@@ -991,7 +989,9 @@ impl AgentRuntime {
                     &input[0].content[..outcome.usage_system_bytes],
                     &tool_specs_to_values(tools),
                 );
-                let history_items = runtime_messages_to_history_items(input);
+                // 分类统计要覆盖本轮最终回答，否则“对话消息”会漏掉刚生成的内容，
+                // 与持久化历史及 conversation_turn_usage 的回退统计不一致。
+                let history_items = runtime_messages_to_history_items(&outcome.messages);
                 let category = measure_incremental_usage_by_category(
                     &mut incremental_cache,
                     &history_items,
@@ -1286,8 +1286,6 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
             .model_decl
             .as_ref()
             .map(|model| model.credential.clone()),
-        max_model_calls: artifact.runtime.loop_decl.max_model_calls,
-        max_tool_rounds: artifact.runtime.loop_decl.max_tool_rounds,
         require_final_answer: artifact.runtime.loop_decl.require_final_answer,
     }
 }
@@ -1409,7 +1407,6 @@ mod tests {
         assert_eq!(preview.prompt, BASE_INSTRUCTIONS);
         assert!(!preview.prompt.contains("openui-lang"));
         assert_eq!(preview.modules.len(), 4);
-        assert_eq!((preview.max_model_calls, preview.max_tool_rounds), (9, 8));
         assert!(preview.require_final_answer);
         assert_eq!(preview.tools.len(), 2);
         assert_eq!(preview.tools[1].name, UI_REFERENCE);
@@ -1935,14 +1932,8 @@ mod tests {
             }
         });
 
-        let mut artifact = verify_artifact(EMBEDDED_ARTIFACT).unwrap();
-        artifact.runtime.loop_decl.max_tool_rounds = 1;
-        artifact.runtime.loop_decl.max_model_calls = 2;
-        let artifact = artifact.finalize();
-
         let storage = temp_storage("e2e");
-        let runtime =
-            AgentRuntime::from_bytes(&artifact.canonical_bytes(), storage.clone()).unwrap();
+        let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
         let conversation_id = runtime.store.new_conversation_id();
         runtime
             .store
@@ -2070,7 +2061,7 @@ mod tests {
         assert_eq!(metrics.tool_rounds, 1);
         assert_eq!(metrics.rounds.len(), 2);
         assert!(metrics.rounds[0].tools_enabled);
-        assert!(!metrics.rounds[1].tools_enabled);
+        assert!(metrics.rounds[1].tools_enabled);
         assert_eq!(metrics.rounds[1].prompt_tokens, Some(10));
         assert_eq!(metrics.tool_calls, if include_lookup { 2 } else { 1 });
         assert!(!events.iter().any(|event| match event {
@@ -2093,7 +2084,12 @@ mod tests {
         assert_eq!(first["tools"][0]["function"]["name"], "echo");
         assert!(first["tools"][0]["function"]["parameters"]["properties"]["text"].is_object());
         assert!(!captured[0].contains("parallel_safe"));
-        assert!(last.get("tools").is_none() && last.get("tool_choice").is_none());
+        assert_eq!(last["tool_choice"], "auto");
+        assert_eq!(last["tools"][0], first["tools"][0]);
+        assert_eq!(
+            last["tools"].as_array().unwrap().len(),
+            if include_lookup { 1 } else { 2 }
+        );
         assert_eq!(first["tools"][1]["function"]["name"], UI_REFERENCE);
         assert_eq!(
             captured[1].matches("## Dynamic UI (openui-lang)").count(),

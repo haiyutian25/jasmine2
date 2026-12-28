@@ -90,25 +90,15 @@ pub struct Dependency {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoopConfig {
-    pub max_model_calls: u32,
-    pub max_tool_rounds: u32,
     pub require_final_answer: bool,
-    pub max_tool_output_tokens: u32,
     pub tool_timeout_ms: u32,
     pub max_parallel_tools: u32,
 }
 
 impl LoopConfig {
     pub fn validate(&self) -> Result<(), String> {
-        if self.max_model_calls == 0
-            || self.max_tool_output_tokens == 0
-            || self.tool_timeout_ms == 0
-            || self.max_parallel_tools == 0
-        {
-            return Err("模型调用次数、工具输出上限、超时和并行度必须大于零".into());
-        }
-        if self.max_tool_rounds > self.max_model_calls - u32::from(self.require_final_answer) {
-            return Err("工具轮次超过可用模型调用次数，要求最终回答时须预留一次调用".into());
+        if self.tool_timeout_ms == 0 || self.max_parallel_tools == 0 {
+            return Err("工具超时和并行度必须大于零".into());
         }
         Ok(())
     }
@@ -535,12 +525,7 @@ fn read_loop_config(
     for key in entry.keys() {
         if !matches!(
             key.as_str(),
-            "max_model_calls"
-                | "max_tool_rounds"
-                | "require_final_answer"
-                | "max_tool_output_tokens"
-                | "tool_timeout_ms"
-                | "max_parallel_tools"
+            "require_final_answer" | "tool_timeout_ms" | "max_parallel_tools"
         ) {
             errors.push(format!("loop 存在未知字段：{key}"));
         }
@@ -557,9 +542,6 @@ fn read_loop_config(
             })
     };
     let config = LoopConfig {
-        max_model_calls: number("max_model_calls"),
-        max_tool_rounds: number("max_tool_rounds"),
-        max_tool_output_tokens: number("max_tool_output_tokens"),
         tool_timeout_ms: number("tool_timeout_ms"),
         max_parallel_tools: number("max_parallel_tools"),
         require_final_answer: entry
@@ -865,14 +847,9 @@ description = "预留"
     fn rejects_unsafe_or_malformed_loop_policies() {
         let valid = include_str!("../../loops/loop-react/module.toml");
         for (key, replacement) in [
-            ("max_model_calls = 9", "max_model_calls = 8"),
-            ("max_tool_rounds = 8", "max_tool_rounds = -1"),
+            ("tool_timeout_ms = 60000", "tool_timeout_ms = -1"),
             ("tool_timeout_ms = 60000", "tool_timeout_ms = 0"),
             ("max_parallel_tools = 4", "max_parallel_tools = 0"),
-            (
-                "max_tool_output_tokens = 2000",
-                "max_tool_output_tokens = 0",
-            ),
             ("require_final_answer = true", "require_final_answer = 1"),
         ] {
             assert!(
@@ -900,16 +877,13 @@ section = "protocol"
 text = "ReAct"
 
 [loop]
-max_model_calls = 4
-max_tool_rounds = 3
 require_final_answer = true
-max_tool_output_tokens = 2000
 tool_timeout_ms = 60000
 max_parallel_tools = 4
 "#,
         )
         .unwrap();
-        assert_eq!(loop_manifest.loop_config.unwrap().max_model_calls, 4);
+        assert_eq!(loop_manifest.loop_config.unwrap().max_parallel_tools, 4);
 
         let model_manifest = parse_manifest(
             r#"

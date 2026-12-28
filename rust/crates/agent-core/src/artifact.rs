@@ -5,7 +5,7 @@ use crate::schema::validate_schema;
 use sha2::{Digest, Sha256};
 
 /// 产物格式版本：运行时据此判断兼容性。
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleRef {
@@ -86,15 +86,9 @@ impl RuntimeContract {
             (
                 "loop",
                 Json::obj([
-                    ("max_model_calls", Json::int(policy.max_model_calls.into())),
-                    ("max_tool_rounds", Json::int(policy.max_tool_rounds.into())),
                     (
                         "require_final_answer",
                         Json::Bool(policy.require_final_answer),
-                    ),
-                    (
-                        "max_tool_output_tokens",
-                        Json::int(policy.max_tool_output_tokens.into()),
                     ),
                     ("tool_timeout_ms", Json::int(policy.tool_timeout_ms.into())),
                     (
@@ -258,10 +252,7 @@ impl Artifact {
                 .ok_or_else(|| format!("loop.{key} 必须是非负整数"))
         };
         let loop_decl = LoopDeclaration {
-            max_model_calls: number("max_model_calls")?,
-            max_tool_rounds: number("max_tool_rounds")?,
             require_final_answer: flag(loop_json, "require_final_answer")?,
-            max_tool_output_tokens: number("max_tool_output_tokens")?,
             tool_timeout_ms: number("tool_timeout_ms")?,
             max_parallel_tools: number("max_parallel_tools")?,
         };
@@ -433,10 +424,7 @@ mod tests {
             },
             runtime: RuntimeContract {
                 loop_decl: LoopDeclaration {
-                    max_model_calls: 4,
-                    max_tool_rounds: 3,
                     require_final_answer: true,
-                    max_tool_output_tokens: 2000,
                     tool_timeout_ms: 60000,
                     max_parallel_tools: 4,
                 },

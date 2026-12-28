@@ -92,6 +92,6 @@ cargo run --locked -p uniffi-bindgen -- generate --metadata-no-deps --no-format 
 ## 说明与边界
 
 - 附件目前是标签模拟，未接入系统照片/文件选择器；模拟预览页的联网搜索、终端、diff 为演示动画，实际会话只渲染 Rust Agent 返回的正文、思考与工具调用/结果。
-- Rust 通过 OpenAI Chat Completions、OpenAI Responses、Claude 和 Gemini 的结构化字段发送工具定义。当前会话需要流式模型。完整历史随请求发送，工具输出仍按单条上限截断。
-- 默认策略位于 [loop-react 清单](rust/crates/loops/loop-react/module.toml)。每条用户消息最多触发 8 轮工具调用，另留 1 次模型请求收尾。工具执行和接口迁移详见 [Agent Loop 装配与运行策略](docs/adr/agent-loop-v2.md)。
+- Rust 通过 OpenAI Chat Completions、OpenAI Responses、Claude 和 Gemini 的结构化字段发送工具定义。当前会话需要流式模型。完整历史随请求发送，工具结果经隔离后完整回传。
+- Rust 不限制工具参数大小、单批调用数、工具轮数或模型调用次数。模型可以持续调用工具，直到给出回答、会话取消或发生错误。并行度和单工具超时见 [loop-react 清单](rust/crates/loops/loop-react/module.toml)。工具执行和接口迁移详见 [Agent Loop 装配与运行策略](docs/adr/agent-loop-v2.md)。
 - 架构规范见 `Android_现代化应用架构设计规范_修订版V3.md`；架构校验配置位于 `build-logic/architecture/` 与 `architecture/`。

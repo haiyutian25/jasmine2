@@ -27,10 +27,7 @@ section = "protocol"
 text = "## 循环协议 按步骤执行。"
 
 [loop]
-max_model_calls = 4
-max_tool_rounds = 3
 require_final_answer = true
-max_tool_output_tokens = 2000
 tool_timeout_ms = 60000
 max_parallel_tools = 4
 "###
@@ -188,7 +185,7 @@ fn default_combination_assembles_with_expected_sections_and_permissions() {
         vec!["fs.sandbox.read".to_string()]
     );
     assert!(artifact.runtime.model_decl.is_some());
-    assert_eq!(artifact.runtime.loop_decl.max_model_calls, 4);
+    assert!(artifact.runtime.loop_decl.require_final_answer);
 
     let pack = &artifact.prompt_pack;
     assert!(pack.instructions.contains("## 循环协议"));

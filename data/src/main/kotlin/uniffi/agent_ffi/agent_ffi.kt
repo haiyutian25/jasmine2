@@ -3100,10 +3100,6 @@ data class AssemblyPreview (
     , 
     var `modelCredential`: kotlin.String?
     , 
-    var `maxModelCalls`: kotlin.UInt
-    , 
-    var `maxToolRounds`: kotlin.UInt
-    , 
     var `requireFinalAnswer`: kotlin.Boolean
     
 ){
@@ -3133,8 +3129,6 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
             FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterUInt.read(buf),
-            FfiConverterUInt.read(buf),
             FfiConverterBoolean.read(buf),
         )
     }
@@ -3152,8 +3146,6 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
             FfiConverterBoolean.allocationSize(value.`hasModel`) +
             FfiConverterSequenceString.allocationSize(value.`modelProtocols`) +
             FfiConverterOptionalString.allocationSize(value.`modelCredential`) +
-            FfiConverterUInt.allocationSize(value.`maxModelCalls`) +
-            FfiConverterUInt.allocationSize(value.`maxToolRounds`) +
             FfiConverterBoolean.allocationSize(value.`requireFinalAnswer`)
     )
 
@@ -3170,8 +3162,6 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
             FfiConverterBoolean.write(value.`hasModel`, buf)
             FfiConverterSequenceString.write(value.`modelProtocols`, buf)
             FfiConverterOptionalString.write(value.`modelCredential`, buf)
-            FfiConverterUInt.write(value.`maxModelCalls`, buf)
-            FfiConverterUInt.write(value.`maxToolRounds`, buf)
             FfiConverterBoolean.write(value.`requireFinalAnswer`, buf)
     }
 }
