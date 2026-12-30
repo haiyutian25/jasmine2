@@ -1,8 +1,5 @@
 package com.jasmine.feature.home
 
-import com.hrm.markdown.parser.MarkdownParserConfig
-import com.hrm.markdown.parser.ast.Document
-
 /**
  * markdown-renderer 1.8.1 的行内流式布局缓存只按内容 revision 作为键，没有包含块自身的 stableId。
  * 两个内容完全相同的块（例如两段都只有同一个行内代码）会命中同一份布局，
@@ -148,43 +145,4 @@ private fun invisibleLineMarker(index: Int): String {
         value = value shr 1
     }
     return marker.toString()
-}
-
-/**
- * 缓存已解析的 Markdown 文档，避免 LazyColumn 回收消息项后重新滚回时再次解析和显示加载占位。
- * 文档只在非流式消息稳定后写入，按最近使用淘汰，并限制总字符量。
- */
-internal object MarkdownDocumentCache {
-    private const val MaxEntries = 96
-    private const val MaxSourceChars = 1_500_000
-    private val parserConfig = MarkdownParserConfig.LlmStreaming
-    private val cache = LinkedHashMap<String, Document>(16, 0.75f, true)
-    private var sourceChars = 0
-
-    @Synchronized
-    fun get(source: String): Document? = cache[source]
-
-    fun prefetch(source: String): Document {
-        get(source)?.let { return it }
-        val document = parserConfig.newParser().parse(markdownForDisplay(source))
-        put(source, document)
-        return document
-    }
-
-    @Synchronized
-    private fun put(source: String, document: Document) {
-        if (cache.containsKey(source)) {
-            cache[source] = document
-            return
-        }
-        cache[source] = document
-        sourceChars += source.length
-        val iterator = cache.entries.iterator()
-        while (cache.size > MaxEntries || sourceChars > MaxSourceChars) {
-            if (!iterator.hasNext()) break
-            val eldest = iterator.next()
-            sourceChars -= eldest.key.length
-            iterator.remove()
-        }
-    }
 }

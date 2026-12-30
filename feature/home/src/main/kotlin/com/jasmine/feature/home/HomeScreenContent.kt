@@ -49,10 +49,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -133,11 +131,7 @@ import com.openui.compose.OpenUIView
 import com.openui.compose.rememberOpenUIState
 import com.openui.intelligentui.IntelligentUI
 import com.openui.intelligentui.IntelligentUITheme
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 
 /** 顶部悬浮按钮的统一外观：浅色面板 + 轻阴影，聊天页与设置页共用。 */
@@ -227,44 +221,22 @@ internal fun HomeScreenContent(
         if (hint.isNotEmpty()) hint = ""
     }
 
-    val listState = rememberLazyListState()
+    val scrollState = rememberScrollState()
     val messages = state.messages
     val last = messages.lastOrNull()
     val coroutineScope = rememberCoroutineScope()
-    // 会话加载或回答完成后在后台预热 Markdown 文档，滚回历史消息时直接复用解析结果。
-    LaunchedEffect(messages.firstOrNull()?.id, last?.id, last?.isStreaming, messages.size) {
-        val snapshot = messages
-        withContext(Dispatchers.Default) {
-            snapshot.forEach { message ->
-                coroutineContext.ensureActive()
-                if (
-                    message.role == ChatRole.ASSISTANT && !message.isStreaming &&
-                    message.content.isNotBlank() && openUiSource(message.content) == null &&
-                    MarkdownDocumentCache.get(message.content) == null
-                ) {
-                    MarkdownDocumentCache.prefetch(message.content)
-                }
-            }
-        }
-    }
     var followBottom by rememberSaveable { mutableStateOf(true) }
     var lastMessageSize by remember { mutableStateOf(IntSize.Zero) }
     val isAtBottom by remember {
-        derivedStateOf {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo.lastOrNull()
-            layout.totalItemsCount == 0 || (
-                lastVisible != null &&
-                    lastVisible.index == layout.totalItemsCount - 1 &&
-                    lastVisible.offset + lastVisible.size <= layout.viewportEndOffset + 8
-                )
-        }
+        derivedStateOf { scrollState.value >= scrollState.maxValue - 8 }
     }
     // 用户主动上滑（向后滚动）时暂停自动跟随；回到底部后自动恢复。
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to listState.lastScrolledBackward }
-            .collect { (scrolling, backward) ->
-                if (scrolling && backward) followBottom = false
+    var previousScrollValue by remember { mutableStateOf(0) }
+    LaunchedEffect(scrollState) {
+        snapshotFlow { scrollState.isScrollInProgress to scrollState.value }
+            .collect { (scrolling, value) ->
+                if (scrolling && value < previousScrollValue) followBottom = false
+                previousScrollValue = value
             }
     }
     LaunchedEffect(isAtBottom) {
@@ -273,7 +245,7 @@ internal fun HomeScreenContent(
     // 不只监听文本长度：监听最后一条消息容器的布局尺寸变化（Markdown 代码块/公式/图片/表格等高度变化都会触发）。
     LaunchedEffect(last?.id, lastMessageSize, messages.size, followBottom) {
         if (messages.isNotEmpty() && followBottom) {
-            listState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+            scrollState.scrollTo(scrollState.maxValue)
         }
     }
 
@@ -301,44 +273,44 @@ internal fun HomeScreenContent(
                 )
             } else {
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 56.dp, bottom = 8.dp),
+                    // 使用普通滚动列表保留当前会话所有消息的渲染状态，滑动时不会销毁重建；
+                    // 关闭或切换会话清空消息后才会释放。
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(scrollState)
+                            .padding(start = 12.dp, end = 12.dp, top = 56.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        cacheWindow = LazyLayoutCacheWindow(
-                            aheadFraction = 2f,
-                            behindFraction = 3f,
-                            isNonScrollCachingEnabled = true,
-                        ),
                     ) {
-                        items(messages, key = { it.id }) { message ->
-                            val isLast = message.id == last?.id
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .then(
-                                        if (isLast) {
-                                            Modifier.onGloballyPositioned { coordinates ->
-                                                lastMessageSize = coordinates.size
-                                            }
-                                        } else {
-                                            Modifier
+                        messages.forEach { message ->
+                            key(message.id) {
+                                val isLast = message.id == last?.id
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isLast) {
+                                                Modifier.onGloballyPositioned { coordinates ->
+                                                    lastMessageSize = coordinates.size
+                                                }
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                ) {
+                                    ChatMessageItem(
+                                        message = message,
+                                        fgColor = fgColor,
+                                        mutedColor = mutedColor,
+                                        lineColor = lineColor,
+                                        boxColor = boxColor,
+                                        onCopyResult = { ok -> hint = if (ok) "已复制" else "复制失败" },
+                                        onSendPrompt = onSendPrompt,
+                                        onUiStateChange = { uiState ->
+                                            onChatUiStateChanged(message.id, uiState)
                                         },
-                                    ),
-                            ) {
-                                ChatMessageItem(
-                                    message = message,
-                                    fgColor = fgColor,
-                                    mutedColor = mutedColor,
-                                    lineColor = lineColor,
-                                    boxColor = boxColor,
-                                    onCopyResult = { ok -> hint = if (ok) "已复制" else "复制失败" },
-                                    onSendPrompt = onSendPrompt,
-                                    onUiStateChange = { uiState ->
-                                        onChatUiStateChanged(message.id, uiState)
-                                    },
-                                )
+                                    )
+                                }
                             }
                         }
                     }
@@ -347,7 +319,7 @@ internal fun HomeScreenContent(
                             onClick = {
                                 followBottom = true
                                 coroutineScope.launch {
-                                    listState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                                    scrollState.animateScrollTo(scrollState.maxValue)
                                 }
                             },
                             shape = RoundedCornerShape(20.dp),
@@ -1034,34 +1006,15 @@ private fun ChatMessageItem(
                     onUiStateChange = onUiStateChange,
                 )
             } else {
-                val cachedDocument = remember(message.content, message.isStreaming) {
-                    if (message.isStreaming) null else MarkdownDocumentCache.get(message.content)
-                }
-                LaunchedEffect(message.content, message.isStreaming) {
-                    if (!message.isStreaming && cachedDocument == null) {
-                        withContext(Dispatchers.Default) {
-                            MarkdownDocumentCache.prefetch(message.content)
-                        }
-                    }
-                }
-                if (cachedDocument != null) {
-                    Markdown(
-                        document = cachedDocument,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = MarkdownDefaults.material3Colors(),
-                        enableScroll = false,
-                    )
-                } else {
-                    val displayMarkdown = remember(message.content) { markdownForDisplay(message.content) }
-                    Markdown(
-                        markdown = displayMarkdown,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = MarkdownDefaults.material3Colors(),
-                        enableScroll = false,
-                        isStreaming = message.isStreaming,
-                        parserConfig = MarkdownParserConfig.LlmStreaming,
-                    )
-                }
+                val displayMarkdown = remember(message.content) { markdownForDisplay(message.content) }
+                Markdown(
+                    markdown = displayMarkdown,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = MarkdownDefaults.material3Colors(),
+                    enableScroll = false,
+                    isStreaming = message.isStreaming,
+                    parserConfig = MarkdownParserConfig.LlmStreaming,
+                )
             }
         } else if (
             message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning } &&
