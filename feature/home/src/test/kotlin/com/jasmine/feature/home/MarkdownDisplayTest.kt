@@ -8,6 +8,7 @@ import com.hrm.markdown.renderer.Markdown
 import com.hrm.markdown.renderer.MarkdownDefaults
 import com.jasmine.core.designsystem.JasmineTheme
 import org.junit.Rule
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,5 +83,13 @@ class MarkdownDisplayTest {
     @Test
     fun duplicateTablesDoNotCrash() {
         render("| A | B |\n| --- | --- |\n| `code` | `code` |\n\n| A | B |\n| --- | --- |\n| `code` | `code` |\n")
+    }
+
+    @Test
+    fun documentCacheReusesParsedResult() {
+        val source = "# 标题\n\n`code`"
+        val first = MarkdownDocumentCache.prefetch(source)
+        assertSame(first, MarkdownDocumentCache.prefetch(source))
+        assertSame(first, MarkdownDocumentCache.get(source))
     }
 }

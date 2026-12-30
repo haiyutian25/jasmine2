@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -132,7 +133,11 @@ import com.openui.compose.OpenUIView
 import com.openui.compose.rememberOpenUIState
 import com.openui.intelligentui.IntelligentUI
 import com.openui.intelligentui.IntelligentUITheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 
 /** 顶部悬浮按钮的统一外观：浅色面板 + 轻阴影，聊天页与设置页共用。 */
@@ -226,6 +231,22 @@ internal fun HomeScreenContent(
     val messages = state.messages
     val last = messages.lastOrNull()
     val coroutineScope = rememberCoroutineScope()
+    // 会话加载或回答完成后在后台预热 Markdown 文档，滚回历史消息时直接复用解析结果。
+    LaunchedEffect(messages.firstOrNull()?.id, last?.id, last?.isStreaming, messages.size) {
+        val snapshot = messages
+        withContext(Dispatchers.Default) {
+            snapshot.forEach { message ->
+                coroutineContext.ensureActive()
+                if (
+                    message.role == ChatRole.ASSISTANT && !message.isStreaming &&
+                    message.content.isNotBlank() && openUiSource(message.content) == null &&
+                    MarkdownDocumentCache.get(message.content) == null
+                ) {
+                    MarkdownDocumentCache.prefetch(message.content)
+                }
+            }
+        }
+    }
     var followBottom by rememberSaveable { mutableStateOf(true) }
     var lastMessageSize by remember { mutableStateOf(IntSize.Zero) }
     val isAtBottom by remember {
@@ -285,6 +306,11 @@ internal fun HomeScreenContent(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 56.dp, bottom = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
+                        cacheWindow = LazyLayoutCacheWindow(
+                            aheadFraction = 2f,
+                            behindFraction = 3f,
+                            isNonScrollCachingEnabled = true,
+                        ),
                     ) {
                         items(messages, key = { it.id }) { message ->
                             val isLast = message.id == last?.id
@@ -1008,15 +1034,34 @@ private fun ChatMessageItem(
                     onUiStateChange = onUiStateChange,
                 )
             } else {
-                val displayMarkdown = remember(message.content) { markdownForDisplay(message.content) }
-                Markdown(
-                    markdown = displayMarkdown,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = MarkdownDefaults.material3Colors(),
-                    enableScroll = false,
-                    isStreaming = message.isStreaming,
-                    parserConfig = MarkdownParserConfig.LlmStreaming,
-                )
+                val cachedDocument = remember(message.content, message.isStreaming) {
+                    if (message.isStreaming) null else MarkdownDocumentCache.get(message.content)
+                }
+                LaunchedEffect(message.content, message.isStreaming) {
+                    if (!message.isStreaming && cachedDocument == null) {
+                        withContext(Dispatchers.Default) {
+                            MarkdownDocumentCache.prefetch(message.content)
+                        }
+                    }
+                }
+                if (cachedDocument != null) {
+                    Markdown(
+                        document = cachedDocument,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = MarkdownDefaults.material3Colors(),
+                        enableScroll = false,
+                    )
+                } else {
+                    val displayMarkdown = remember(message.content) { markdownForDisplay(message.content) }
+                    Markdown(
+                        markdown = displayMarkdown,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = MarkdownDefaults.material3Colors(),
+                        enableScroll = false,
+                        isStreaming = message.isStreaming,
+                        parserConfig = MarkdownParserConfig.LlmStreaming,
+                    )
+                }
             }
         } else if (
             message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning } &&
