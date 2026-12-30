@@ -1008,8 +1008,9 @@ private fun ChatMessageItem(
                     onUiStateChange = onUiStateChange,
                 )
             } else {
+                val displayMarkdown = remember(message.content) { markdownForDisplay(message.content) }
                 Markdown(
-                    markdown = message.content,
+                    markdown = displayMarkdown,
                     modifier = Modifier.fillMaxWidth(),
                     colors = MarkdownDefaults.material3Colors(),
                     enableScroll = false,
