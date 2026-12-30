@@ -143,9 +143,7 @@ class AgentChatRepositoryImpl @Inject constructor(
                 truncated: Boolean,
                 isError: Boolean,
             ) {
-                trySendBlocking(
-                    ChatStreamEvent.ToolResult(callId, name, output.take(500), truncated || output.length > 500, isError),
-                )
+                trySendBlocking(ChatStreamEvent.ToolResult(callId, name, output, truncated, isError))
             }
 
             override fun onError(code: String, message: String) {

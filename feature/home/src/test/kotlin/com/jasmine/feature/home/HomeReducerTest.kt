@@ -55,8 +55,11 @@ class HomeReducerTest {
         state = HomeReducer.reduce(state, HomeMutation.ChatToolStarted(2, "call_1", "echo", "{}"))
         assertEquals(1, state.messages.last().toolCards.size)
         assertTrue(state.messages.last().toolCards.last().isRunning)
-        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_1", "ok", false, false))
-        assertEquals("工具 · echo", state.messages.last().toolCards.last().title)
+        state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_1", "ok", false, false, 1200))
+        assertEquals(
+            ChatToolCardUi("call_1", "echo", "{}", ToolStatus.SUCCEEDED, output = "ok", durationMs = 1200),
+            state.messages.last().toolCards.single(),
+        )
         assertFalse(state.messages.last().toolCards.last().isRunning)
     }
 
@@ -192,8 +195,10 @@ class HomeReducerTest {
         state = HomeReducer.reduce(state, start)
         state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "call_0", "two", true, true))
         val cards = state.messages.last().toolCards
-        assertEquals(listOf("one", "two\n（已截断）"), cards.map { it.detail })
+        assertEquals(listOf("one", "two"), cards.map { it.output })
+        assertEquals(listOf("{}", "{}"), cards.map { it.arguments })
         assertEquals(listOf(ToolStatus.SUCCEEDED, ToolStatus.FAILED), cards.map { it.status })
+        assertEquals(listOf(false, true), cards.map { it.truncated })
     }
 
     @Test
@@ -210,7 +215,8 @@ class HomeReducerTest {
                 state = HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, id, "late", false, false))
             }
             val cards = state.messages.last().toolCards
-            assertEquals(listOf("out-a", "out-b"), cards.map { it.detail })
+            assertEquals(listOf("in-a", "in-b"), cards.map { it.arguments })
+            assertEquals(listOf("out-a", "out-b"), cards.map { it.output })
             assertTrue(cards.all { it.status == ToolStatus.SUCCEEDED })
         }
     }
@@ -232,6 +238,9 @@ class HomeReducerTest {
             val message = state.messages.last()
             assertFalse(message.isStreaming)
             assertEquals(listOf(ToolStatus.SUCCEEDED, status), message.toolCards.map { it.status })
+            assertEquals(listOf("one", "two"), message.toolCards.map { it.arguments })
+            assertEquals(listOf("ok", null), message.toolCards.map { it.output })
+            assertEquals(state, HomeReducer.reduce(state, HomeMutation.ChatToolFinished(2, "b", "late", true, false)))
             assertEquals((event as? HomeMutation.ChatFailed)?.message, message.error)
             val next = HomeReducer.reduce(state, HomeMutation.ChatSendStarted(3, 4, "next"))
             assertEquals(next, HomeReducer.reduce(next, HomeMutation.ChatCompleted(2)))

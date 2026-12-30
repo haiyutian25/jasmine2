@@ -28,8 +28,15 @@ internal object SvgAssetIcons {
     private val cache = mutableMapOf<String, ImageVector>()
 
     fun icon(context: Context, name: String): ImageVector = synchronized(cache) {
-        cache.getOrPut(name) { build(context, name) }
+        cache.getOrPut(name) { runCatching { build(context, name) }.getOrElse { emptyIcon() } }
     }
+
+    private fun emptyIcon(): ImageVector = ImageVector.Builder(
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).build()
 
     private fun build(context: Context, name: String): ImageVector {
         val builder = ImageVector.Builder(

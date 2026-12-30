@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -16,7 +14,6 @@ import com.jasmine.core.designsystem.JasmineTheme
 import com.jasmine.domain.model.ChatCompaction
 import com.jasmine.domain.model.ChatCompactionPhase
 import com.jasmine.domain.model.ChatCompactionReason
-import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,21 +39,20 @@ class ChatCompactionCardTest {
     )
 
     @Test
-    fun progressBecomesComparisonWithExpandableDetails() {
+    fun progressBecomesExpandableSummaryWithDuration() {
         val event = mutableStateOf(progress)
-        var expansions = 0
+        val duration = mutableStateOf<Long?>(2400L)
         compose.setContent {
             JasmineTheme {
                 Column(Modifier.padding(12.dp)) {
-                    ChatCompactionCard(ChatCompactionUi(event.value, toolsBefore = 0)) { expansions++ }
+                    ChatCompactionEventRow(
+                        ChatCompactionUi(event.value, toolsBefore = 0, durationMs = duration.value),
+                    )
                 }
             }
         }
-        compose.onNodeWithText("正在压缩上下文").assertIsDisplayed()
-        compose.onNodeWithText("正在生成摘要 · 256 字").assertIsDisplayed()
-        compose.onNodeWithText("压缩后").assertDoesNotExist()
-        val activity = hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate)
-        compose.onNode(activity, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("正在压缩上下文…").assertIsDisplayed()
+        compose.onNodeWithText("对话摘要").assertDoesNotExist()
         compose.runOnIdle {
             event.value = progress.copy(
                 phase = ChatCompactionPhase.COMPLETED,
@@ -65,22 +61,21 @@ class ChatCompactionCardTest {
                 summaryChars = 512,
             )
         }
-        compose.onNodeWithText("预计释放 94K tokens").assertIsDisplayed()
-        compose.onNode(activity, useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("118K tokens · 92%").assertIsDisplayed()
-        compose.onNodeWithText("24K tokens · 19%").assertIsDisplayed()
-        compose.onNodeWithText("触发原因").assertDoesNotExist()
-        compose.onNodeWithText("上下文已压缩").performClick()
-        compose.onNodeWithText("达到自动压缩阈值").assertIsDisplayed()
-        compose.onNodeWithText("86 → 18 条").assertIsDisplayed()
-        compose.onNodeWithText("512 字").assertIsDisplayed()
-        compose.onNodeWithText("上下文已压缩").performClick()
-        compose.onNodeWithText("触发原因").assertDoesNotExist()
-        compose.runOnIdle { assertEquals(1, expansions) }
+        compose.onNodeWithText("已压缩上下文").assertIsDisplayed()
+        compose.onNodeWithText("86 条消息").assertIsDisplayed()
+        compose.onNodeWithText("2.4s").assertIsDisplayed()
+        compose.onNodeWithText("对话摘要").assertDoesNotExist()
+        compose.onNodeWithText("已压缩上下文").performClick()
+        compose.onNodeWithText("对话摘要").assertIsDisplayed()
+        compose.onNodeWithText("触发原因：达到自动压缩阈值").assertIsDisplayed()
+        compose.onNodeWithText("上下文消息：86 → 18 条").assertIsDisplayed()
+        compose.onNodeWithText("摘要长度：512 字").assertIsDisplayed()
+        compose.onNodeWithText("已压缩上下文").performClick()
+        compose.onNodeWithText("对话摘要").assertDoesNotExist()
     }
 
     @Test
-    fun retryAndFailureDoNotClaimSavingsOrInventAWindow() {
+    fun retryAndFailureKeepHistory() {
         val event = mutableStateOf(
             progress.copy(
                 phase = ChatCompactionPhase.RETRYING,
@@ -93,50 +88,29 @@ class ChatCompactionCardTest {
         compose.setContent {
             JasmineTheme(darkTheme = true) {
                 Column(Modifier.padding(12.dp)) {
-                    ChatCompactionCard(ChatCompactionUi(event.value, toolsBefore = 1))
+                    ChatCompactionEventRow(ChatCompactionUi(event.value, toolsBefore = 1, durationMs = 900))
                 }
             }
         }
-        compose.onNodeWithText("正在重试压缩").assertIsDisplayed()
-        compose.onNodeWithText("118K tokens").assertIsDisplayed()
+        compose.onNodeWithText("正在重试压缩…").assertIsDisplayed()
         compose.runOnIdle { event.value = event.value.copy(phase = ChatCompactionPhase.FAILED) }
         compose.onNodeWithText("上下文压缩失败").assertIsDisplayed()
-        compose.onNodeWithText("压缩后").assertDoesNotExist()
+        compose.onNodeWithText("0.9s").assertIsDisplayed()
+        compose.onNodeWithText("上下文压缩失败").performClick()
         compose.onNodeWithText("原有聊天记录已保留").assertIsDisplayed()
+        compose.onNodeWithText("触发原因：模型报告输入超限").assertIsDisplayed()
     }
 
     @Test
-    fun noSavingsAreInventedWhenTheSummaryIsLargeOrTheEstimateIsMissing() {
+    fun startedAndCancelledDoNotInventSavings() {
         val event = mutableStateOf(
-            progress.copy(phase = ChatCompactionPhase.COMPLETED, beforeTokens = 960, afterTokens = 1000),
+            progress.copy(phase = ChatCompactionPhase.CANCELLED, afterTokens = null, summaryChars = 0),
         )
         compose.setContent {
-            JasmineTheme { ChatCompactionCard(ChatCompactionUi(event.value, toolsBefore = 0)) }
+            JasmineTheme { ChatCompactionEventRow(ChatCompactionUi(event.value, toolsBefore = 0)) }
         }
-        compose.onNodeWithText("预计增加 40 tokens").assertIsDisplayed()
-        compose.runOnIdle { event.value = event.value.copy(afterTokens = 960) }
-        compose.onNodeWithText("预计用量不变").assertIsDisplayed()
-        compose.runOnIdle { event.value = event.value.copy(afterTokens = null) }
-        compose.onNodeWithText("摘要已生成").assertIsDisplayed()
-        compose.onNodeWithText("压缩后").assertDoesNotExist()
-    }
-
-    @Test
-    @Config(qualifiers = "en-rUS-w320dp-h680dp-xxhdpi")
-    fun expandedEnglishCardKeepsDetailsOnCancellation() {
-        val event = mutableStateOf(
-            progress.copy(phase = ChatCompactionPhase.STARTED, beforeMessages = 1, summaryChars = 0),
-        )
-        compose.setContent {
-            JasmineTheme { ChatCompactionCard(ChatCompactionUi(event.value, toolsBefore = 0)) }
-        }
-        compose.onNodeWithText("Organizing 1 message").assertIsDisplayed()
-        compose.onNodeWithText("Compacting context").performClick()
-        compose.onNodeWithText("Context window").assertIsDisplayed()
-        compose.runOnIdle { event.value = event.value.copy(phase = ChatCompactionPhase.CANCELLED) }
-        compose.onNodeWithText("Compaction stopped").assertIsDisplayed()
-        compose.onNodeWithText("Chat history preserved").assertIsDisplayed()
-        compose.onNodeWithText("Context window").assertIsDisplayed()
-        compose.onNodeWithText("After").assertDoesNotExist()
+        compose.onNodeWithText("已停止压缩上下文").assertIsDisplayed()
+        compose.onNodeWithText("已停止压缩上下文").performClick()
+        compose.onNodeWithText("原有聊天记录已保留").assertIsDisplayed()
     }
 }

@@ -49,7 +49,7 @@ internal object HomeReducer {
                 toolCards = message.toolCards + ChatToolCardUi(
                     callId = mutation.callId,
                     name = mutation.name,
-                    detail = mutation.arguments,
+                    arguments = mutation.arguments,
                     status = ToolStatus.RUNNING,
                 ),
             )
@@ -59,8 +59,10 @@ internal object HomeReducer {
                 toolCards = message.toolCards.map { card ->
                     if (card.isRunning && card.callId == mutation.callId) {
                         card.copy(
-                            detail = mutation.output + if (mutation.truncated) "\n（已截断）" else "",
-                            status = if (mutation.isError) ToolStatus.FAILED else ToolStatus.SUCCEEDED,
+                            status = toolResultStatus(mutation.output, mutation.isError),
+                            output = mutation.output,
+                            truncated = mutation.truncated,
+                            durationMs = mutation.durationMs,
                         )
                     } else {
                         card
@@ -164,10 +166,15 @@ internal object HomeReducer {
         val cards = message.compactions
         val index = cards.indexOfFirst { it.snapshot.id == event.id }
         val updated = if (index < 0) {
-            cards + ChatCompactionUi(event, message.toolCards.size)
+            cards + ChatCompactionUi(event, message.toolCards.size, mutation.durationMs)
         } else {
             if (!cards[index].isRunning) return state
-            cards.toMutableList().apply { this[index] = cards[index].copy(snapshot = event) }
+            cards.toMutableList().apply {
+                this[index] = cards[index].copy(
+                    snapshot = event,
+                    durationMs = mutation.durationMs ?: cards[index].durationMs,
+                )
+            }
         }
         val next = updateMessage(state, mutation.id) { it.copy(compactions = updated) }
         val after = event.afterTokens ?: return next

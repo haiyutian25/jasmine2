@@ -14,6 +14,7 @@ import com.jasmine.core.ui.PendingEffect
 import com.jasmine.core.ui.decideEffectEnqueue
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
+import com.jasmine.domain.model.ChatCompactionPhase
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatReasoningEffortTable
@@ -78,7 +79,10 @@ internal class HomeViewModel @Inject constructor(
     private var activeAssistantId: Long? = null
     private var reasoningMessageId: Long? = null
     private var reasoningStartedAt: Long? = null
+    private var reasoningElapsedMs = 0L
     private var currentConversationId: String? = null
+    private val toolStartedAt = mutableMapOf<String, Long>()
+    private val compactionStartedAt = mutableMapOf<Long, Long>()
 
     /** 待安装的 APK 路径；界面取走并拉起安装器后置空。 */
     val pendingInstall = MutableStateFlow<String?>(null)
@@ -183,6 +187,9 @@ internal class HomeViewModel @Inject constructor(
         activeAssistantId = assistantId
         reasoningMessageId = null
         reasoningStartedAt = null
+        reasoningElapsedMs = 0L
+        toolStartedAt.clear()
+        compactionStartedAt.clear()
         chatJob = viewModelScope.launch {
             try {
                 agentChatRepository.stream(conversationId, message, config).collect { event ->
@@ -199,8 +206,25 @@ internal class HomeViewModel @Inject constructor(
                         }
                         is ChatStreamEvent.Compaction -> {
                             finishReasoning(assistantId)
+                            val phase = event.compaction.phase
+                            val now = SystemClock.elapsedRealtime()
+                            val started = compactionStartedAt.getOrPut(event.compaction.id) { now }
+                            val finished = phase == ChatCompactionPhase.COMPLETED ||
+                                phase == ChatCompactionPhase.FAILED ||
+                                phase == ChatCompactionPhase.CANCELLED
+                            val durationMs = if (finished) {
+                                compactionStartedAt.remove(event.compaction.id)
+                                (now - started).coerceAtLeast(0L)
+                            } else {
+                                null
+                            }
                             dispatch(
-                                HomeMutation.ChatCompactionUpdated(assistantId, event.compaction, currentConversationId),
+                                HomeMutation.ChatCompactionUpdated(
+                                    assistantId,
+                                    event.compaction,
+                                    currentConversationId,
+                                    durationMs,
+                                ),
                             )
                         }
                         is ChatStreamEvent.Delta -> {
@@ -216,19 +240,26 @@ internal class HomeViewModel @Inject constructor(
                         }
                         is ChatStreamEvent.ToolCall -> {
                             finishReasoning(assistantId)
+                            toolStartedAt[event.callId] = SystemClock.elapsedRealtime()
                             dispatch(
                                 HomeMutation.ChatToolStarted(assistantId, event.callId, event.name, event.arguments),
                             )
                         }
-                        is ChatStreamEvent.ToolResult -> dispatch(
-                            HomeMutation.ChatToolFinished(
-                                assistantId,
-                                event.callId,
-                                event.output,
-                                event.truncated,
-                                event.isError,
-                            ),
-                        )
+                        is ChatStreamEvent.ToolResult -> {
+                            val durationMs = toolStartedAt.remove(event.callId)?.let {
+                                (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L)
+                            }
+                            dispatch(
+                                HomeMutation.ChatToolFinished(
+                                    assistantId,
+                                    event.callId,
+                                    event.output,
+                                    event.truncated,
+                                    event.isError,
+                                    durationMs,
+                                ),
+                            )
+                        }
                         is ChatStreamEvent.Failed -> finishTurn(assistantId, event.message)
                         ChatStreamEvent.Completed -> finishTurn(assistantId)
                     }
@@ -255,11 +286,12 @@ internal class HomeViewModel @Inject constructor(
         refreshConversations()
     }
 
-    /** 思考结束（开始正文、工具调用或流结束）时记录耗时秒数。 */
+    /** 同一张思考事件累计各段实际耗时，不计中间的工具执行或上下文压缩。 */
     private fun finishReasoning(assistantId: Long) {
         if (reasoningMessageId != assistantId) return
-        val started = reasoningStartedAt ?: SystemClock.elapsedRealtime()
-        val seconds = (((SystemClock.elapsedRealtime() - started) / 1000L).toInt()).coerceAtLeast(1)
+        val started = reasoningStartedAt ?: return
+        reasoningElapsedMs += SystemClock.elapsedRealtime() - started
+        val seconds = (reasoningElapsedMs / 1000L).toInt().coerceAtLeast(1)
         reasoningMessageId = null
         reasoningStartedAt = null
         dispatch(HomeMutation.ChatReasoningFinished(assistantId, seconds))
@@ -295,6 +327,9 @@ internal class HomeViewModel @Inject constructor(
         activeAssistantId = null
         reasoningMessageId = null
         reasoningStartedAt = null
+        reasoningElapsedMs = 0L
+        toolStartedAt.clear()
+        compactionStartedAt.clear()
         currentConversationId = id
         dispatch(HomeMutation.ConversationLoading)
         conversationLoadJob = viewModelScope.launch {
@@ -323,19 +358,7 @@ internal class HomeViewModel @Inject constructor(
                             role = turn.role,
                             content = turn.content,
                             reasoning = turn.reasoning,
-                            toolCards = turn.toolCalls.map { tool ->
-                                ChatToolCardUi(
-                                    callId = tool.callId,
-                                    name = tool.name,
-                                    detail = (tool.output ?: tool.arguments) +
-                                        if (tool.truncated) "\n（已截断）" else "",
-                                    status = when {
-                                        tool.isError -> ToolStatus.FAILED
-                                        tool.output == null -> ToolStatus.INCOMPLETE
-                                        else -> ToolStatus.SUCCEEDED
-                                    },
-                                )
-                            },
+                            toolCards = turn.toolCalls.map { it.toToolCardUi() },
                         )
                     },
                 ),

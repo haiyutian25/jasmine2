@@ -16,31 +16,48 @@ import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.ChatToolRecord
 import com.jasmine.domain.model.CrashReport
 import com.jasmine.domain.model.NavigationStyle
 
 internal enum class ToolStatus { RUNNING, SUCCEEDED, FAILED, CANCELLED, INCOMPLETE }
 
-/** 展示文字由状态派生，工具结果只按 callId 匹配。 */
+/** 调用参数和结果分开保留，时间线详情按工具类型读取原文。 */
 internal data class ChatToolCardUi(
     val callId: String,
     val name: String,
-    val detail: String,
+    val arguments: String,
     val status: ToolStatus,
+    val output: String? = null,
+    val truncated: Boolean = false,
+    val durationMs: Long? = null,
 ) {
     val isRunning: Boolean get() = status == ToolStatus.RUNNING
     val isError: Boolean get() = status == ToolStatus.FAILED || status == ToolStatus.INCOMPLETE
-    val title: String get() = when (status) {
-        ToolStatus.RUNNING -> "正在调用工具 · $name"
-        ToolStatus.SUCCEEDED -> "工具 · $name"
-        ToolStatus.FAILED -> "工具 · $name（失败）"
-        ToolStatus.CANCELLED -> "工具 · $name（已停止）"
-        ToolStatus.INCOMPLETE -> "工具 · $name（未收到结果）"
-    }
 }
 
+/** 空字符串是有效的工具结果，只有 null 表示历史中缺少结果。 */
+internal fun toolResultStatus(output: String?, isError: Boolean): ToolStatus = when {
+    isError -> ToolStatus.FAILED
+    output == null -> ToolStatus.INCOMPLETE
+    else -> ToolStatus.SUCCEEDED
+}
+
+internal fun ChatToolRecord.toToolCardUi(): ChatToolCardUi = ChatToolCardUi(
+    callId = callId,
+    name = name,
+    arguments = arguments,
+    status = toolResultStatus(output, isError),
+    output = output,
+    truncated = truncated,
+)
+
 /** 固定首次出现的位置，避免后续工具调用把压缩卡片挤到消息末尾。 */
-internal data class ChatCompactionUi(val snapshot: ChatCompaction, val toolsBefore: Int) {
+internal data class ChatCompactionUi(
+    val snapshot: ChatCompaction,
+    val toolsBefore: Int,
+    val durationMs: Long? = null,
+) {
     val afterAnswer: Boolean get() = snapshot.reason == ChatCompactionReason.POST_TURN
     val isRunning: Boolean get() = when (snapshot.phase) {
         ChatCompactionPhase.STARTED, ChatCompactionPhase.PROGRESS, ChatCompactionPhase.RETRYING -> true

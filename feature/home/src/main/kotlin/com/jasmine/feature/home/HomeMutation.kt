@@ -36,6 +36,7 @@ internal sealed interface HomeMutation {
         val id: Long,
         val snapshot: ChatCompaction,
         val conversationId: String?,
+        val durationMs: Long? = null,
     ) : HomeMutation
     data class ChatToolStarted(val id: Long, val callId: String, val name: String, val arguments: String) : HomeMutation
     data class ChatToolFinished(
@@ -44,6 +45,7 @@ internal sealed interface HomeMutation {
         val output: String,
         val truncated: Boolean,
         val isError: Boolean,
+        val durationMs: Long? = null,
     ) : HomeMutation
     data class ChatUiStateUpdated(val id: Long, val state: String) : HomeMutation
     data class ChatFailed(val id: Long, val message: String) : HomeMutation

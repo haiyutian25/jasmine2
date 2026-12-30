@@ -962,38 +962,47 @@ private fun ChatMessageItem(
     onUiStateChange: (String) -> Unit,
 ) {
     if (message.role == ChatRole.USER) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val bubbleBg = if (dark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFEFF1FF)
+        val bubbleInk = if (dark) MaterialTheme.colorScheme.onSurface else Color(0xFF212334)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .widthIn(max = maxWidth * 0.8f)
-                    .background(boxColor, RoundedCornerShape(20.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .widthIn(max = maxWidth * 0.86f)
+                    .background(
+                        bubbleBg,
+                        RoundedCornerShape(
+                            topStart = 19.dp,
+                            topEnd = 19.dp,
+                            bottomEnd = 5.dp,
+                            bottomStart = 19.dp,
+                        ),
+                    )
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
             ) {
-                Text(message.content, color = fgColor, fontSize = 16.sp, lineHeight = 24.sp)
+                Text(
+                    text = message.content,
+                    color = bubbleInk,
+                    fontSize = 15.5.sp,
+                    lineHeight = 24.8.sp,
+                    letterSpacing = 0.02.sp,
+                )
             }
         }
         return
     }
 
     val errorColor = MaterialTheme.colorScheme.error
-    val byToolCount = remember(message.compactions) {
-        message.compactions.filterNot { it.afterAnswer }.groupBy { it.toolsBefore }
-    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        byToolCount[0]?.forEach { card ->
-            ChatCompactionCard(card)
-        }
-        if (message.reasoning.isNotBlank()) {
-            ThoughtSection(message, fgColor, mutedColor, lineColor)
-        }
-        message.toolCards.forEachIndexed { index, card ->
-            key(index, card.callId) {
-                ToolCard(card, fgColor, mutedColor, lineColor, errorColor)
-            }
-            byToolCount[index + 1]?.forEach { compaction ->
-                ChatCompactionCard(compaction)
-            }
+        if (message.reasoning.isNotBlank() || message.toolCards.isNotEmpty() ||
+            message.compactions.any { !it.afterAnswer }
+        ) {
+            ChatAssistantTimeline(
+                message = message,
+                onCopyResult = onCopyResult,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
+            )
         }
         val openUiSource = remember(message.content) { openUiSource(message.content) }
         if (message.content.isNotEmpty()) {
@@ -1020,10 +1029,10 @@ private fun ChatMessageItem(
             message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning } &&
             message.compactions.none { it.isRunning }
         ) {
-            ShimmerText("正在等待响应…", mutedColor, fgColor)
+            ChatRespondingText(Modifier.fillMaxWidth())
         }
         message.compactions.forEach { card ->
-            if (card.afterAnswer) ChatCompactionCard(card)
+            if (card.afterAnswer) ChatCompactionEventRow(card)
         }
         message.error?.let { error ->
             Text("出错：$error", color = errorColor, fontSize = 14.sp)
@@ -1035,7 +1044,6 @@ private fun ChatMessageItem(
         }
     }
 }
-
 
 /** 助手消息按需显示为动态 UI：识别 OpenUI Lang 程序，普通文本仍按文本渲染。 */
 private val OpenUiRootLine = Regex("(?m)^\\s*root\\s*=")
@@ -1101,172 +1109,6 @@ private fun OpenUiMessage(
 }
 
 @Composable
-private fun LeftRuleContent(lineColor: Color, content: @Composable () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp).height(IntrinsicSize.Min)) {
-        Box(Modifier.width(2.dp).fillMaxHeight().background(lineColor))
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) { content() }
-    }
-}
-
-@Composable
-private fun ThoughtSection(message: ChatMessageUi, fgColor: Color, mutedColor: Color, lineColor: Color) {
-    val running = message.isThinking
-    // 已完成的思考重新进入页面时默认折叠，避免从设置返回时先展开再折叠
-    var expanded by rememberSaveable(message.id) { mutableStateOf(running) }
-    var wasRunning by remember(message.id) { mutableStateOf(running) }
-    LaunchedEffect(running) {
-        if (!running && wasRunning) {
-            delay(350)
-            expanded = false
-        }
-        wasRunning = running
-    }
-    Column {
-        Row(
-            modifier = Modifier
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { expanded = !expanded }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            AtomIcon(running = running, tint = if (running) fgColor else mutedColor)
-            if (running) {
-                ShimmerText("思考中…", mutedColor, fgColor)
-            } else {
-                val label = message.reasoningSeconds?.let { "已思考 $it 秒" } ?: "思考过程"
-                Text(label, color = mutedColor, fontSize = 14.sp)
-            }
-        }
-        if (expanded) {
-            LeftRuleContent(lineColor) {
-                Text(
-                    text = message.reasoning,
-                    color = mutedColor,
-                    fontSize = 14.sp,
-                    lineHeight = 21.sp,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AtomIcon(running: Boolean, tint: Color) {
-    val rotation = if (running) {
-        val infinite = rememberInfiniteTransition(label = "atom-spin")
-        val angle by infinite.animateFloatValue(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
-            label = "angle",
-        )
-        angle
-    } else {
-        0f
-    }
-    AssetIcon(
-        name = "atom",
-        tint = tint,
-        modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = rotation },
-        contentDescription = "思考",
-    )
-}
-
-@Composable
-private fun ToolCard(
-    card: ChatToolCardUi,
-    fgColor: Color,
-    mutedColor: Color,
-    lineColor: Color,
-    errorColor: Color,
-) {
-    var expanded by remember(card.isRunning) { mutableStateOf(card.isRunning) }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ToolStatusIcon(running = card.isRunning, tint = if (card.isRunning) fgColor else mutedColor)
-            if (card.isRunning) {
-                ShimmerText(card.title, mutedColor, fgColor, Modifier.weight(1f))
-            } else {
-                Text(card.title, color = fgColor, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            }
-            if (card.isRunning) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(12.dp),
-                    color = fgColor,
-                    strokeWidth = 2.dp,
-                    trackColor = lineColor,
-                )
-            } else {
-                Text(
-                    text = when {
-                        card.isError -> "✕"
-                        card.status == ToolStatus.CANCELLED -> "–"
-                        else -> "✓"
-                    },
-                    color = when {
-                        card.isError -> errorColor
-                        card.status == ToolStatus.CANCELLED -> mutedColor
-                        else -> Color(0xFF2E9D5B)
-                    },
-                    fontSize = 14.sp,
-                )
-            }
-        }
-        if (expanded && card.detail.isNotBlank()) {
-            LeftRuleContent(lineColor) {
-                Text(
-                    text = card.detail,
-                    color = fgColor,
-                    fontSize = 13.sp,
-                    lineHeight = 20.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ToolStatusIcon(running: Boolean, tint: Color) {
-    val pulse = if (running) {
-        val infinite = rememberInfiniteTransition(label = "tool-pulse")
-        val value by infinite.animateFloatValue(
-            initialValue = 1f,
-            targetValue = 0.5f,
-            animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-            label = "pulse",
-        )
-        value
-    } else {
-        1f
-    }
-    AssetIcon(
-        name = "tool",
-        tint = tint,
-        modifier = Modifier.size(17.dp).graphicsLayer { alpha = pulse },
-        contentDescription = "工具",
-    )
-}
-
-@Composable
 private fun CopyActionButton(
     content: String,
     fgColor: Color,
@@ -1303,29 +1145,6 @@ private fun CopyActionButton(
     ) {
         AssetIcon("copy", tint, Modifier.size(18.dp), contentDescription = "复制")
     }
-}
-
-@Composable
-private fun ShimmerText(
-    text: String,
-    mutedColor: Color,
-    fgColor: Color,
-    modifier: Modifier = Modifier,
-    fontSize: TextUnit = 14.sp,
-) {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val phase by transition.animateFloatValue(
-        initialValue = -1f,
-        targetValue = 2f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing)),
-        label = "phase",
-    )
-    val brush = Brush.linearGradient(
-        colors = listOf(mutedColor, fgColor, mutedColor),
-        start = Offset(phase * 300f, 0f),
-        end = Offset(phase * 300f + 120f, 0f),
-    )
-    Text(text = text, modifier = modifier, style = TextStyle(fontSize = fontSize, brush = brush))
 }
 
 @Composable
