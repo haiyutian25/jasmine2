@@ -111,6 +111,7 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: interface UniffiCleaner
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterUInt: FfiConverter<UInt, Int>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterInt: FfiConverter<Int, Int>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterULong: FfiConverter<ULong, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterLong: FfiConverter<Long, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterDouble: FfiConverter<Double, Double>
@@ -124,6 +125,8 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeSessionHandle: FfiConverter<SessionHandle, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class AssemblyPreview ( var `fingerprint`: kotlin.String , var `formatVersion`: kotlin.UInt , var `assemblerVersion`: kotlin.String , var `modules`: List<ModuleInfo> , var `prompt`: kotlin.String , var `tools`: List<ToolInfo> , var `permissions`: List<kotlin.String> , var `tokenEstimate`: kotlin.UInt , var `promptCharCount`: kotlin.UInt , var `hasModel`: kotlin.Boolean , var `modelProtocols`: List<kotlin.String> , var `modelCredential`: kotlin.String? , var `requireFinalAnswer`: kotlin.Boolean )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPreview>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiCompactionEvent ( var `id`: kotlin.Long , var `phase`: FfiCompactionPhase , var `reason`: FfiCompactionReason , var `beforeTokens`: kotlin.Long , var `afterTokens`: kotlin.Long? , var `contextSize`: kotlin.Long? , var `beforeMessages`: kotlin.Int , var `afterMessages`: kotlin.Int? , var `summaryChars`: kotlin.Int , var `retries`: kotlin.Int )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiCompactionEvent: FfiConverterRustBuffer<FfiCompactionEvent>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiContextUsageSnapshot ( var `conversationId`: kotlin.String , var `lastTokens`: kotlin.Long , var `contextSize`: kotlin.Long? , var `usageByCategory`: FfiUsageByCategory? )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiContextUsageSnapshot: FfiConverterRustBuffer<FfiContextUsageSnapshot>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiContextWindowChoice ( var `label`: kotlin.String , var `tokens`: kotlin.Long )
@@ -162,10 +165,15 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeToolInfo: FfiConverterRustBuffer<ToolInfo>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: sealed class AgentFfiException: kotlin.Exception()
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAgentFfiError : FfiConverterRustBuffer<AgentFfiException>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiCompactionPhase
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiCompactionPhase: FfiConverterRustBuffer<FfiCompactionPhase>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiCompactionReason
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiCompactionReason: FfiConverterRustBuffer<FfiCompactionReason>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiDeltaKind
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiDeltaKind: FfiConverterRustBuffer<FfiDeltaKind>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: enum class FfiRole
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiRole: FfiConverterRustBuffer<FfiRole>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalInt: FfiConverterRustBuffer<kotlin.Int?>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalULong: FfiConverterRustBuffer<kotlin.ULong?>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalLong: FfiConverterRustBuffer<kotlin.Long?>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalDouble: FfiConverterRustBuffer<kotlin.Double?>
@@ -201,7 +209,10 @@
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatReasoningEffortTable( val provider: String, val defaultValue: String, val options: List<ChatReasoningEffortOption>, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: sealed interface ChatStreamEvent
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatUsageByCategory( val systemPrompt: Long = 0, val conversation: Long = 0, val tools: Long = 0, val mcp: Long = 0, val skills: Long = 0, val version: Int = 1, )
-:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatContextUsage( val conversationId: String, val lastTokens: Long, val contextSize: Long? = null, val usageByCategory: ChatUsageByCategory? = null, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatContextUsage( val conversationId: String, val lastTokens: Long, val contextSize: Long? = null, val usageByCategory: ChatUsageByCategory? = null, /** 压缩后到下一次服务商用量回报之间，显示运行时的估算。 */ val isEstimated: Boolean = false, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: enum class ChatCompactionPhase
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: enum class ChatCompactionReason
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatCompaction( val id: Long, val phase: ChatCompactionPhase, val reason: ChatCompactionReason, val beforeTokens: Long, val afterTokens: Long? = null, val contextSize: Long? = null, val beforeMessages: Int = 0, val afterMessages: Int? = null, val summaryChars: Int = 0, val retries: Int = 0, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatModelProfile( /** 模型 ID（等于请求里的 model 名，也是 Rust `CustomModel.id`）。 */ val id: String = "", /** 服务商名称（Rust `CustomModel.name`）。 */ val providerName: String = "", val baseUrl: String = "", val apiKey: String = "", /** 模型名（Rust `CustomModel.id`，用于列表展示与请求）。 */ val model: String = "", /** 接口协议：openai / anthropic / gemini。 */ val protocol: String = "openai", /** 传输协议：chat / responses（仅 OpenAI 显示）。 */ val api: String = "chat", val supportsToolCall: Boolean = true, val supportsImages: Boolean = false, val supportsReasoning: Boolean = true, val onlyReasoning: Boolean = false, val maxInputTokens: Long? = null, val maxOutputTokens: Long? = null, val contextLengths: List<Long> = emptyList(), val defaultContextLength: Long? = null, val effortLevels: List<String> = emptyList(), val defaultEffort: String = "", )
 :domain:src/main/kotlin/com/jasmine/domain/model/CrashReport.kt: data class CrashReport( val id: String, val occurredAt: Long, val threadName: String, val exceptionType: String, val message: String, val stackTrace: String, val appVersion: String, val device: String, val logSnapshot: String = "", )
 :domain:src/main/kotlin/com/jasmine/domain/model/Item.kt: data class Item( val id: Long, val title: String, val body: String, val isFavorite: Boolean, )

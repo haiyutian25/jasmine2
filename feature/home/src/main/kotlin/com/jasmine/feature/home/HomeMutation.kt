@@ -5,6 +5,7 @@ import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppLogFile
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatCompaction
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatDeltaKind
@@ -31,6 +32,11 @@ internal sealed interface HomeMutation {
     ) : HomeMutation
     data class ChatDeltaReceived(val id: Long, val kind: ChatDeltaKind, val text: String) : HomeMutation
     data class ChatReasoningFinished(val id: Long, val seconds: Int) : HomeMutation
+    data class ChatCompactionUpdated(
+        val id: Long,
+        val snapshot: ChatCompaction,
+        val conversationId: String?,
+    ) : HomeMutation
     data class ChatToolStarted(val id: Long, val callId: String, val name: String, val arguments: String) : HomeMutation
     data class ChatToolFinished(
         val id: Long,

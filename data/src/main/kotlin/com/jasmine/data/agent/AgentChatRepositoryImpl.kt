@@ -40,6 +40,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import uniffi.agent_ffi.AgentFfiException
 import uniffi.agent_ffi.AgentRuntime
+import uniffi.agent_ffi.FfiCompactionEvent
 import uniffi.agent_ffi.FfiContextUsageSnapshot
 import uniffi.agent_ffi.FfiConversation
 import uniffi.agent_ffi.FfiConversationSummary
@@ -160,6 +161,10 @@ class AgentChatRepositoryImpl @Inject constructor(
 
             override fun onContextUsage(snapshot: FfiContextUsageSnapshot) {
                 trySendBlocking(ChatStreamEvent.ContextUsage(snapshot.toDomain(resolveContextSize(loadConfig().model))))
+            }
+
+            override fun onCompaction(event: FfiCompactionEvent) {
+                trySendBlocking(ChatStreamEvent.Compaction(event.toDomain()))
             }
 
             override fun onTurnMetrics(metrics: FfiTurnMetrics) {

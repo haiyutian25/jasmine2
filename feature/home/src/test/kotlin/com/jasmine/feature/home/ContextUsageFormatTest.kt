@@ -67,5 +67,11 @@ class ContextUsageFormatTest {
         val custom = withCurrentOption(MaxInputOptions, 150_000)
         assertTrue(150_000L in custom)
         assertEquals(custom.sorted(), custom)
+        assertEquals("4096", tokenLabel(4_096))
+        assertEquals(4_096L, parseTokenLabel("4096"))
+        assertEquals(128_000L, parseTokenLabel("128K"))
+        assertEquals(2_000_000L, parseTokenLabel("2M"))
+        assertEquals(null, parseTokenLabel("0"))
+        assertEquals(null, parseTokenLabel("abc"))
     }
 }

@@ -1,6 +1,7 @@
 package com.jasmine.data.agent
 
 import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.ChatToolRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,12 +16,38 @@ class ConversationHistoryTest {
         FfiRole.ASSISTANT, "", ids.map { FfiToolCall(it, "echo", "{}") }, null, null, null, reasoning,
     )
 
-    private fun result(id: String, body: String, error: Boolean? = null, truncated: Boolean? = null) =
+    private fun result(
+        id: String,
+        body: String,
+        error: Boolean? = null,
+        truncated: Boolean? = null,
+        name: String = "echo",
+    ) =
         FfiMessage(
             FfiRole.TOOL,
-            "[tool_result untrusted=\"true\" source=\"tool:echo\"]\n$body\n[/tool_result]",
+            "[tool_result untrusted=\"true\" source=\"tool:$name\"]\n$body\n[/tool_result]",
             emptyList(), id, error, truncated, null,
         )
+
+    @Test
+    fun skillAndSubagentRetainTheirArgumentsAndFullResultsInCallOrder() {
+        val skill = FfiToolCall("a", "Skill", """{"skill":"frontend-design"}""")
+        val agent = FfiToolCall("b", "spawn_agent", """{"task_name":"layout","message":"检查输入框"}""")
+        val output = "检查结果\n".repeat(300) + "最后一行🍀"
+        val calls = listOf(
+            assistant().copy(toolCalls = listOf(skill, agent)),
+            result(agent.id, output, error = false, truncated = false, name = agent.name),
+            result(skill.id, "不可用", error = true, name = skill.name),
+        ).toDisplayTurns().single().toolCalls
+
+        assertEquals(
+            listOf(
+                ChatToolRecord(skill.id, skill.name, skill.arguments, "不可用", isError = true),
+                ChatToolRecord(agent.id, agent.name, agent.arguments, output),
+            ),
+            calls,
+        )
+    }
 
     @Test
     fun metadataSurvivesHistoryAndIdsAreScopedToEachGroup() {

@@ -2,6 +2,8 @@ package com.jasmine.feature.home
 
 import com.jasmine.core.ui.EnqueueOutcome
 import com.jasmine.core.ui.recoverBlockedActions
+import com.jasmine.domain.model.ChatCompactionPhase
+import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatRole
 
@@ -37,6 +39,7 @@ internal object HomeReducer {
         is HomeMutation.ChatReasoningFinished -> updateMessage(state, mutation.id) {
             it.copy(reasoningSeconds = mutation.seconds)
         }
+        is HomeMutation.ChatCompactionUpdated -> updateCompaction(state, mutation)
         is HomeMutation.ChatToolStarted -> updateMessage(state, mutation.id) { message ->
             // 调用 ID 只在同一组内唯一，下一组可以复用已结束的 ID。
             if (!message.isStreaming || message.toolCards.any { it.isRunning && it.callId == mutation.callId }) {
@@ -152,6 +155,30 @@ internal object HomeReducer {
         }
     }
 
+    private fun updateCompaction(
+        state: HomeUiState,
+        mutation: HomeMutation.ChatCompactionUpdated,
+    ): HomeUiState {
+        val message = state.messages.lastOrNull { it.id == mutation.id && it.isStreaming } ?: return state
+        val event = mutation.snapshot
+        val cards = message.compactions
+        val index = cards.indexOfFirst { it.snapshot.id == event.id }
+        val updated = if (index < 0) {
+            cards + ChatCompactionUi(event, message.toolCards.size)
+        } else {
+            if (!cards[index].isRunning) return state
+            cards.toMutableList().apply { this[index] = cards[index].copy(snapshot = event) }
+        }
+        val next = updateMessage(state, mutation.id) { it.copy(compactions = updated) }
+        val after = event.afterTokens ?: return next
+        val conversationId = mutation.conversationId ?: return next
+        if (event.phase != ChatCompactionPhase.COMPLETED) return next
+        // 原有分类属于压缩前的上下文。后续 ContextUsage 事件会整体替换估算。
+        return next.copy(
+            contextUsage = ChatContextUsage(conversationId, after, event.contextSize, isEstimated = true),
+        )
+    }
+
     private fun finish(
         state: HomeUiState,
         id: Long,
@@ -163,7 +190,10 @@ internal object HomeReducer {
         return updateMessage(state, id) { message ->
             message.copy(
                 error = error,
-                content = if (unfinished == ToolStatus.CANCELLED && message.content.isEmpty()) {
+                content = if (
+                    unfinished == ToolStatus.CANCELLED && message.content.isEmpty() &&
+                    message.toolCards.none { it.isRunning } && message.compactions.none { it.isRunning }
+                ) {
                     "已停止生成"
                 } else {
                     message.content
@@ -171,6 +201,15 @@ internal object HomeReducer {
                 isStreaming = false,
                 toolCards = message.toolCards.map { card ->
                     if (card.isRunning) card.copy(status = unfinished) else card
+                },
+                compactions = message.compactions.map { card ->
+                    if (!card.isRunning) return@map card
+                    val phase = if (unfinished == ToolStatus.CANCELLED) {
+                        ChatCompactionPhase.CANCELLED
+                    } else {
+                        ChatCompactionPhase.FAILED
+                    }
+                    card.copy(snapshot = card.snapshot.copy(phase = phase))
                 },
             )
         }.copy(isSending = false)

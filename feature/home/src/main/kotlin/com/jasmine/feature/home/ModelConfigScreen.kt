@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,13 +21,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -44,13 +51,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.composables.icons.lucide.R as LucideR
 import com.jasmine.domain.model.ChatModelProfile
 import java.util.Locale
 
@@ -112,14 +126,18 @@ internal fun rememberModelConfigPalette(): ModelConfigPalette {
 @Composable
 internal fun ModelConfigPage(
     profiles: List<ChatModelProfile>,
+    activeModel: String,
     onSave: (ChatModelProfile, String?) -> Unit,
     onDelete: (String) -> Unit,
 ) {
     // null = 列表页；"" = 新增；其他 = 编辑对应模型 ID
     var editingKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
     if (editingKey == null) {
         ModelConfigListPage(
             profiles = profiles,
+            activeModel = activeModel,
+            listState = listState,
             onAdd = { editingKey = "" },
             onEdit = { editingKey = it },
         )
@@ -158,103 +176,190 @@ private fun defaultModelProfile(): ChatModelProfile = ChatModelProfile(
     defaultEffort = "low",
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelConfigListPage(
     profiles: List<ChatModelProfile>,
+    activeModel: String,
+    listState: LazyListState,
     onAdd: () -> Unit,
     onEdit: (String) -> Unit,
 ) {
-    val palette = rememberModelConfigPalette()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background),
-    ) {
-        Column(Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 76.dp, top = 14.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    val colors = MaterialTheme.colorScheme
+    SettingsMenuLayout(title = stringResource(R.string.settings_model_provider)) {
+        if (profiles.isEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(start = 30.dp, end = 30.dp, bottom = 88.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                ModelServiceMark(Modifier.size(96.dp).background(colors.primaryContainer, CircleShape).padding(16.dp))
+                Spacer(Modifier.height(22.dp))
+                Text(
+                    stringResource(R.string.settings_model_empty),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    stringResource(R.string.settings_model_empty_hint),
+                    color = colors.onSurface.copy(alpha = 0.66f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
+                )
+                AddModelProviderButton(onAdd)
+            }
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "模型服务",
-                    color = palette.ink,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
+                    text = pluralStringResource(R.plurals.settings_model_count, profiles.size, profiles.size),
+                    color = colors.onSurface.copy(alpha = 0.68f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(start = 4.dp, end = 12.dp),
                 )
+                AddModelProviderButton(onAdd)
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = SettingsListPadding,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (profiles.isEmpty()) {
-                    Text(
-                        text = "还没有服务商，点右下角 ＋ 添加",
-                        color = palette.sub,
-                        fontSize = 15.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(top = 64.dp, bottom = 64.dp),
-                    )
-                } else {
-                    profiles.forEach { profile ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(palette.card)
-                                .border(1.dp, palette.line, RoundedCornerShape(16.dp))
-                                .padding(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = profile.displayName,
-                                color = palette.ink,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onEdit(profile.id) }
-                                    .padding(horizontal = 10.dp, vertical = 12.dp),
-                            )
-                            Text(
-                                text = "编辑",
-                                color = palette.brand,
-                                fontSize = 14.sp,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onEdit(profile.id) }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                            )
-                        }
-                    }
+                items(profiles, key = { it.id }) { profile ->
+                    val active = activeModel.isNotBlank() && (profile.id == activeModel || profile.model == activeModel)
+                    ModelServiceRow(profile, active, onEdit = { onEdit(profile.id) })
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AddModelProviderButton(onAdd: () -> Unit) {
+    Button(
+        onClick = onAdd,
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(stringResource(R.string.settings_model_add))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelServiceRow(profile: ChatModelProfile, active: Boolean, onEdit: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val name = profile.model.ifBlank { profile.id }
+    val provider = profile.providerName.trim()
+    val protocol = profile.protocol.ifBlank { "openai" }
+    val protocolName = protocolLabel(protocol)
+    val label = provider.ifBlank { protocolName }
+    Row(
+        modifier = Modifier.fillMaxWidth().clip(SettingsCardShape).background(colors.surface)
+            .border(
+                width = if (active) 1.5.dp else 1.dp,
+                color = if (active) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant,
+                shape = SettingsCardShape,
+            )
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.settings_model_edit), onClick = onEdit)
+            .padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 24.dp)
-                .size(56.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(palette.brand)
-                .clickable(onClick = onAdd),
+            modifier = Modifier.size(42.dp).background(
+                if (active) colors.primary else colors.primaryContainer,
+                RoundedCornerShape(14.dp),
+            ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "＋",
-                color = palette.onBrand,
-                fontSize = 28.sp,
-                fontWeight = FontWeight.Light,
-                modifier = Modifier.padding(bottom = 2.dp),
+                label.take(label.offsetByCodePoints(0, 1)).uppercase(Locale.ROOT),
+                modifier = Modifier.clearAndSetSemantics { },
+                color = if (active) colors.onPrimary else colors.primary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                textAlign = TextAlign.Center,
             )
         }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            ModelServiceTitle(name, active)
+            if (provider.isNotEmpty() && provider != name) {
+                Text(
+                    text = provider,
+                    color = colors.onSurface.copy(alpha = 0.68f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val responses = protocol == "openai" && profile.api == "responses"
+                ServiceLabel(if (responses) "$protocolName ${apiLabel(profile.api)}" else protocolName)
+                profile.maxInputTokens?.takeIf { it > 0 }?.let {
+                    ServiceLabel(stringResource(R.string.settings_model_input_limit, tokenLabel(it)))
+                }
+            }
+        }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelServiceTitle(name: String, active: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 版本、日期等常在模型名末尾，换行保留完整名称。
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+            )
+            if (active) ServiceLabel(stringResource(R.string.settings_model_active), highlighted = true)
+        }
+        Icon(
+            painterResource(LucideR.drawable.lucide_ic_square_pen),
+            contentDescription = null,
+            tint = if (active) colors.primary else colors.onSurfaceVariant,
+            modifier = Modifier.padding(top = 3.dp).size(19.dp),
+        )
+    }
+}
+
+@Composable
+private fun ServiceLabel(text: String, highlighted: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Text(
+        text = text,
+        color = if (highlighted) colors.primary else colors.onSurface.copy(alpha = 0.7f),
+        style = MaterialTheme.typography.labelMedium,
+        modifier = Modifier
+            .background(
+                color = if (highlighted) colors.primaryContainer else colors.surfaceVariant,
+                shape = if (highlighted) CircleShape else RoundedCornerShape(7.dp),
+            )
+            .padding(horizontal = 8.dp, vertical = if (highlighted) 2.dp else 4.dp),
+    )
 }
 
 @Composable
@@ -270,6 +375,8 @@ private fun ModelConfigFormPage(
     var showKey by remember { mutableStateOf(false) }
     var armedDelete by remember { mutableStateOf(false) }
     var levelsExpanded by remember { mutableStateOf(false) }
+    var manualInput by remember { mutableStateOf(initial.maxInputTokens?.toString().orEmpty()) }
+    var manualInputError by remember { mutableStateOf(false) }
 
     val urlValid = Regex("^https?://\\S+$").matches(draft.baseUrl.trim())
     val requiredFilled = draft.providerName.isNotBlank() &&
@@ -434,8 +541,60 @@ private fun ModelConfigFormPage(
                         options = inputOptions.map(::tokenLabel),
                         labelOf = { it },
                         palette = palette,
-                        onSelect = { label -> draft = draft.copy(maxInputTokens = parseTokenLabel(label)) },
+                        onSelect = { label ->
+                            val tokens = parseTokenLabel(label)
+                            draft = draft.copy(maxInputTokens = tokens)
+                            if (tokens != null) {
+                                manualInput = tokens.toString()
+                                manualInputError = false
+                            }
+                        },
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            FormInput(
+                                value = manualInput,
+                                onValueChange = { value ->
+                                    manualInput = value.filter { ch ->
+                                        ch.isDigit() || ch == '.' || ch == 'K' || ch == 'k' ||
+                                            ch == 'M' || ch == 'm'
+                                    }
+                                    manualInputError = false
+                                },
+                                placeholder = "手动输入，如 4096 或 128K",
+                                palette = palette,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "应用",
+                            color = if (manualInput.isNotBlank()) palette.brand else palette.sub,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val parsed = parseTokenLabel(manualInput)
+                                    if (parsed != null) {
+                                        draft = draft.copy(maxInputTokens = parsed)
+                                        manualInput = parsed.toString()
+                                        manualInputError = false
+                                    } else {
+                                        manualInputError = true
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                    if (manualInputError) {
+                        Text(
+                            text = "请输入大于 0 的 token 数，例如 4096、128K 或 1M",
+                            color = palette.bad,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
                 FormDivider(palette)
                 FormField(label = "最大输出", palette = palette) {
@@ -796,14 +955,21 @@ internal fun tokenLabel(tokens: Long): String = when {
     tokens >= 1_000L && tokens % 1_000L == 0L -> "${tokens / 1_000L}K"
     tokens >= 1_000_000L -> String.format(Locale.US, "%.2f", tokens / 1_000_000.0)
         .trimEnd('0').trimEnd('.') + "M"
-    else -> String.format(Locale.US, "%.1f", tokens / 1_000.0).trimEnd('0').trimEnd('.') + "K"
+    else -> tokens.toString()
 }
 
-private fun parseTokenLabel(label: String): Long? {
-    val text = label.trim().uppercase()
-    return when {
-        text.endsWith("M") -> text.dropLast(1).toDoubleOrNull()?.let { (it * 1_000_000.0).toLong() }
-        text.endsWith("K") -> text.dropLast(1).toDoubleOrNull()?.let { (it * 1_000.0).toLong() }
-        else -> text.toLongOrNull()
+internal fun parseTokenLabel(label: String): Long? {
+    val text = label.trim().uppercase().replace(" ", "")
+    if (text.isEmpty()) return null
+    val multiplier = when {
+        text.endsWith("M") -> 1_000_000.0
+        text.endsWith("K") -> 1_000.0
+        else -> 1.0
     }
+    val number = if (multiplier == 1.0) text else text.dropLast(1)
+    val value = number.toDoubleOrNull() ?: return null
+    if (!value.isFinite()) return null
+    val scaled = value * multiplier
+    if (scaled <= 0.0 || scaled >= Long.MAX_VALUE.toDouble()) return null
+    return scaled.toLong().takeIf { it > 0 }
 }

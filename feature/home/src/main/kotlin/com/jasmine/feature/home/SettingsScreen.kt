@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -32,13 +36,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -47,12 +54,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,12 +75,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -83,10 +90,16 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -97,17 +110,19 @@ import com.jasmine.core.designsystem.LocalThemeReveal
 import com.jasmine.core.designsystem.floating.FloatingActionItem
 import com.jasmine.core.designsystem.floating.FloatingTopBar
 import com.jasmine.core.ui.asString
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import com.jasmine.domain.model.AppLanguage
+import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
 import com.jasmine.domain.model.ChatModelProfile
-import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.NavigationStyle
 import kotlin.math.roundToInt
 
 /** 菜单卡片的细描边宽度。 */
 private val CardBorderWidth = 1.dp
+
+// 列表末尾留出悬浮导航所占的空间，最后一项可以完整滚到导航上方。
+internal val SettingsListPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp)
+internal val SettingsCardShape = RoundedCornerShape(20.dp)
 
 /** 设置页内部的子页面。 */
 internal enum class SettingsPage {
@@ -125,7 +140,7 @@ internal enum class SettingsPage {
 /**
  * 设置：一个菜单页 + 每个功能一个子页面。
  *
- * 页面盖在棋盘页之上而不是替换它，所以返回时棋局还在。
+ * 设置浮层保留底下的聊天页。
  * 系统返回键先在子页面之间回退，再关闭设置。
  */
 @Composable
@@ -146,6 +161,7 @@ internal fun SettingsRoute(
     onRefreshAppLogs: () -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
+    val menuScroll = rememberScrollState()
     // 子页面回菜单，菜单退出设置；系统返回键与悬浮按钮走同一条路径。
     val onUp: () -> Unit = { if (page == SettingsPage.MENU) onBack() else page = SettingsPage.MENU }
 
@@ -173,6 +189,7 @@ internal fun SettingsRoute(
                 when (page) {
                     SettingsPage.MENU -> SettingsMenuPage(
                         state = state,
+                        scroll = menuScroll,
                         onSelectAppTheme = onSelectAppTheme,
                         onOpenLanguage = { page = SettingsPage.LANGUAGE },
                         onOpenNavigation = { page = SettingsPage.NAVIGATION_STYLE },
@@ -198,6 +215,7 @@ internal fun SettingsRoute(
 
                     SettingsPage.MODEL_PROVIDER -> ModelConfigPage(
                         profiles = state.modelProfiles,
+                        activeModel = state.config.model,
                         onSave = onSaveModelProfile,
                         onDelete = onDeleteModelProfile,
                     )
@@ -250,15 +268,10 @@ internal fun SettingsRoute(
     }
 }
 
-/**
- * 菜单页：按原型分两组——外观与语言、其他。
- *
- * 颜色模式仍然用原来那张三张预览的卡片（用户明确要求不跟着原型改成分段控件），
- * 其余每一行都是图标 + 标题 + 右侧说明 + 箭头。
- */
 @Composable
 private fun SettingsMenuPage(
     state: HomeUiState,
+    scroll: ScrollState,
     onSelectAppTheme: (AppTheme) -> Unit,
     onOpenLanguage: () -> Unit,
     onOpenNavigation: () -> Unit,
@@ -269,29 +282,21 @@ private fun SettingsMenuPage(
     onOpenCrashLog: () -> Unit,
     onOpenAppLogs: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-    ) {
-        // 原型把「设置」做成 30sp 的大标题，右侧留出悬浮返回按钮的位置
-        Text(
-            text = stringResource(R.string.settings_title),
-            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 30.sp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 76.dp, top = 12.dp, bottom = 2.dp),
-        )
+    SettingsMenuLayout(title = stringResource(R.string.settings_title)) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(SettingsListPadding),
+        ) {
+            ModelServiceEntry(model = state.config.model, onClick = onOpenModelProvider)
 
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
-            SettingsSectionLabel(text = stringResource(R.string.settings_section_appearance))
-            ThemeModeCard(theme = state.appTheme, onSelect = onSelectAppTheme)
-            Spacer(Modifier.height(12.dp))
+            SettingsSectionLabel(stringResource(R.string.settings_section_appearance))
             SettingsGroup {
+                ThemeModeCard(theme = state.appTheme, onSelect = onSelectAppTheme)
+                SettingsGroupDivider(inset = false)
                 SettingsMenuRow(
-                    icon = LucideR.drawable.lucide_ic_globe,
+                    icon = LucideR.drawable.lucide_ic_languages,
                     title = stringResource(R.string.settings_language),
                     trailing = stringResource(state.appLanguage.titleRes()),
+                    tone = MenuTone.Blue,
                     onClick = onOpenLanguage,
                 )
                 SettingsGroupDivider()
@@ -299,36 +304,38 @@ private fun SettingsMenuPage(
                     icon = LucideR.drawable.lucide_ic_panel_bottom,
                     title = stringResource(R.string.settings_navigation_style),
                     trailing = stringResource(state.navigationStyle.titleRes()),
+                    tone = MenuTone.Violet,
                     onClick = onOpenNavigation,
                 )
             }
 
-            SettingsSectionLabel(text = stringResource(R.string.settings_section_other))
+            SettingsSectionLabel(stringResource(R.string.settings_section_app))
             SettingsGroup {
                 SettingsMenuRow(
-                    icon = LucideR.drawable.lucide_ic_panel_bottom,
+                    icon = LucideR.drawable.lucide_ic_monitor_play,
                     title = stringResource(R.string.settings_preview),
+                    tone = MenuTone.Violet,
                     onClick = onOpenPreview,
-                )
-                SettingsGroupDivider()
-                SettingsMenuRow(
-                    icon = LucideR.drawable.lucide_ic_globe,
-                    title = stringResource(R.string.settings_model_provider),
-                    trailing = if (state.config.model.isBlank()) {
-                        stringResource(R.string.settings_model_not_configured)
-                    } else {
-                        state.config.protocol
-                    },
-                    onClick = onOpenModelProvider,
                 )
                 SettingsGroupDivider()
                 SettingsMenuRow(
                     icon = LucideR.drawable.lucide_ic_refresh_cw,
                     title = stringResource(R.string.settings_update),
                     trailing = state.currentVersion.ifBlank { "—" },
+                    tone = MenuTone.Teal,
                     onClick = onOpenUpdate,
                 )
                 SettingsGroupDivider()
+                SettingsMenuRow(
+                    icon = LucideR.drawable.lucide_ic_info,
+                    title = stringResource(R.string.settings_about),
+                    tone = MenuTone.Blue,
+                    onClick = onOpenAbout,
+                )
+            }
+
+            SettingsSectionLabel(stringResource(R.string.settings_section_diagnostics))
+            SettingsGroup {
                 SettingsMenuRow(
                     icon = LucideR.drawable.lucide_ic_triangle_alert,
                     title = stringResource(R.string.settings_crash_logs),
@@ -337,47 +344,64 @@ private fun SettingsMenuPage(
                     } else {
                         stringResource(R.string.settings_crash_logs_count, state.crashReports.size)
                     },
+                    tone = MenuTone.Amber,
                     onClick = onOpenCrashLog,
                 )
                 SettingsGroupDivider()
                 SettingsMenuRow(
-                    icon = LucideR.drawable.lucide_ic_file_text,
+                    icon = LucideR.drawable.lucide_ic_scroll_text,
                     title = stringResource(R.string.settings_app_logs),
                     trailing = if (state.appLogFiles.isEmpty()) {
                         stringResource(R.string.settings_app_logs_empty)
                     } else {
                         stringResource(R.string.settings_app_logs_count, state.appLogFiles.size)
                     },
+                    tone = MenuTone.Teal,
                     onClick = onOpenAppLogs,
-                )
-                SettingsGroupDivider()
-                SettingsMenuRow(
-                    icon = LucideR.drawable.lucide_ic_info,
-                    title = stringResource(R.string.settings_about),
-                    onClick = onOpenAbout,
                 )
             }
         }
     }
 }
 
-/** 分组小标题：比正文小、比说明淡，用来把卡片切成三块。 */
+/** 固定标题给悬浮返回键留出空间，滚动内容避开系统导航栏。 */
+@Composable
+internal fun SettingsMenuLayout(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize().navigationBarsPadding(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxSize()) {
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 20.dp, end = 76.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    title,
+                    modifier = Modifier.semantics { heading() },
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 26.sp,
+                    lineHeight = 34.sp,
+                )
+            }
+            content()
+        }
+    }
+}
+
 @Composable
 private fun SettingsSectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 12.dp, top = 22.dp, bottom = 8.dp),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
+        modifier = Modifier.padding(start = 6.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
     )
 }
 
-/** 一组行合在一张卡片里，圆角与描边沿用原有的卡片样式。 */
 @Composable
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = SettingsCardShape,
+        color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(CardBorderWidth, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -385,84 +409,98 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-/** 行首的图标块：36dp 圆角底 + 20dp 线条图标，Lucide 的矢量自带黑色描边，用 tint 换成主题色。 */
 @Composable
-private fun SettingsIconTile(
-    @DrawableRes icon: Int,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(36.dp)
-            .background(
-                MaterialTheme.colorScheme.primaryContainer,
-                RoundedCornerShape(11.dp),
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Image(
-            painter = painterResource(icon),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
-            modifier = Modifier.size(20.dp),
-        )
-    }
+private fun SettingsGroupDivider(inset: Boolean = true) {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = if (inset) 62.dp else 16.dp, end = 16.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
 }
 
 @Composable
-private fun SettingsGroupDivider() {
-    HorizontalDivider(
-        thickness = CardBorderWidth,
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
+private fun ModelServiceEntry(model: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(SettingsCardShape)
+            .background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surface)))
+            .border(CardBorderWidth, colors.primary.copy(alpha = 0.17f), SettingsCardShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        ModelServiceMark(Modifier.size(48.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                stringResource(R.string.settings_model_provider),
+                color = colors.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                if (model.isBlank()) stringResource(R.string.settings_model_not_configured)
+                else stringResource(R.string.settings_model_current, model),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurface.copy(alpha = 0.68f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        MenuChevron()
+    }
+}
+
+/** 设置首页入口与空列表共用的三层模型图标。 */
+@Composable
+internal fun ModelServiceMark(modifier: Modifier) {
+    val primary = MaterialTheme.colorScheme.primary
+    Canvas(modifier) {
+        val unit = size.minDimension
+        for (layer in 2 downTo 0) {
+            val y = unit * (0.31f + layer * 0.19f)
+            val plate = Path().apply {
+                moveTo(unit * 0.5f, y - unit * 0.22f)
+                lineTo(unit * 0.94f, y)
+                lineTo(unit * 0.5f, y + unit * 0.22f)
+                lineTo(unit * 0.06f, y)
+                close()
+            }
+            val color = primary.copy(alpha = 1f - layer * 0.27f)
+            drawPath(plate, color)
+            drawPath(plate, color, style = Stroke(width = unit * 0.06f, join = StrokeJoin.Round))
+        }
+    }
 }
 
 /** 三张预览的展示顺序：默认的「跟随系统」在左，然后深色，最后浅色。 */
 private val ThemeOptions = listOf(AppTheme.SYSTEM, AppTheme.DARK, AppTheme.LIGHT)
 
-/**
- * 颜色模式卡片：一张大卡片，里面并排三张缩小的界面预览，
- * 选中的那张套一圈主题色的描边，标题也跟着变色。
- */
 @Composable
 private fun ThemeModeCard(
     theme: AppTheme,
     onSelect: (AppTheme) -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
-    // 当前屏幕上实际是明是暗：目标明暗和它一样就没有扩散的必要
     val currentDark = theme.isDark(systemDark)
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(CardBorderWidth, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+    val label = stringResource(R.string.settings_color_mode)
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(12.dp)
+            .selectableGroup().semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SettingsIconTile(icon = LucideR.drawable.lucide_ic_sun_moon)
-                Text(
-                    text = stringResource(R.string.settings_color_mode),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(start = 14.dp),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                ThemeOptions.forEach { option ->
-                    val optionDark = option.isDark(systemDark)
-                    ThemeOptionTile(
-                        theme = option,
-                        selected = option == theme,
-                        switchToDark = optionDark,
-                        sameLook = optionDark == currentDark,
-                        onClick = { onSelect(option) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
+        ThemeOptions.forEach { option ->
+            val optionDark = option.isDark(systemDark)
+            ThemeOptionTile(
+                theme = option,
+                selected = option == theme,
+                switchToDark = optionDark,
+                sameLook = optionDark == currentDark,
+                onClick = { onSelect(option) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -485,9 +523,8 @@ private fun ThemeOptionTile(
     Column(
         modifier = modifier
             .clip(MaterialTheme.shapes.large)
-            .clickable {
-                // 已经选中的那张不重复播动画，点了也什么都不用变
-                if (selected) return@clickable
+            .selectable(selected = selected, role = Role.RadioButton) {
+                if (selected) return@selectable
                 if (reveal == null || sameLook) {
                     onClick()
                 } else {
@@ -503,6 +540,7 @@ private fun ThemeOptionTile(
     ) {
         Box(
             modifier = Modifier
+                .widthIn(max = 152.dp)
                 .fillMaxWidth()
                 .aspectRatio(PreviewAspectRatio)
                 .onGloballyPositioned { centerInWindow = it.boundsInWindow().center }
@@ -520,197 +558,212 @@ private fun ThemeOptionTile(
                 .clip(PreviewShape),
         ) {
             ThemePreview(theme = theme, modifier = Modifier.fillMaxSize())
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.align(Alignment.TopStart).padding(5.dp)
+                        .background(MaterialTheme.colorScheme.primary, CircleShape).size(16.dp).padding(2.dp),
+                )
+            }
         }
         Text(
             text = stringResource(theme.titleRes()),
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            modifier = Modifier.padding(top = 9.dp),
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
         )
     }
 }
 
-/**
- * 预览里的示意界面：底色、两条灰块、右下角一个色点。
- *
- * 三种模式画的是同一张图的三套配色，所以浅色/深色用固定值——
- * 它们预览的正是"另一种模式"，不能跟着当前主题走。
- */
+/** 跟随系统时在同一张聊天预览上各画一半，三种模式的布局始终相同。 */
 @Composable
 private fun ThemePreview(theme: AppTheme, modifier: Modifier) {
-    val light = theme == AppTheme.LIGHT || theme == AppTheme.SYSTEM
     Canvas(modifier) {
-        // 跟随系统：左上浅、右下深，沿对角线切开
+        drawMiniChat(dark = theme == AppTheme.DARK)
         if (theme == AppTheme.SYSTEM) {
-            drawRect(PreviewLightSurface)
             val split = Path().apply {
                 moveTo(size.width, 0f)
                 lineTo(size.width, size.height)
                 lineTo(0f, size.height)
                 close()
             }
-            drawPath(split, PreviewDarkSurface)
-        } else if (light) {
-            drawRect(PreviewLightSurface)
-        } else {
-            drawRect(PreviewDarkSurface)
+            clipPath(split) { drawMiniChat(dark = true) }
         }
-
-        // 两条示意文字，长度不同才像真的文案
-        val barHeight = size.height * 0.075f
-        val barRadius = CornerRadius(barHeight / 2f)
-        val barLeft = size.width * 0.16f
-        val barTop = size.height * 0.2f
-        listOf(0.46f, 0.32f).forEachIndexed { index, widthRatio ->
-            drawRoundRect(
-                color = if (light) PreviewLightBar else PreviewDarkBar,
-                topLeft = Offset(barLeft, barTop + index * barHeight * 2.4f),
-                size = Size(size.width * widthRatio, barHeight),
-                cornerRadius = barRadius,
-            )
-        }
-
-        // 右下角的示意色点：坐在哪一半配色上，就用那一半的强调色
-        drawCircle(
-            color = if (theme == AppTheme.LIGHT) PreviewLightAccent else PreviewDarkAccent,
-            radius = size.minDimension * 0.085f,
-            center = Offset(size.width * 0.76f, size.height * 0.73f),
-        )
-
-        // 浅色预览是白底白卡，用细边把轮廓拉出来
-        drawRoundRect(
-            color = if (light) PreviewLightEdge else PreviewDarkEdge,
-            cornerRadius = CornerRadius(size.minDimension * 0.06f),
-            style = Stroke(width = PreviewEdgeWidth.toPx()),
-        )
     }
 }
 
+private fun DrawScope.drawMiniChat(dark: Boolean) {
+    val surface = if (dark) Color(0xFF1B1D2D) else Color(0xFFF0F2F9)
+    val accent = if (dark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+    val ink = if (dark) Color(0xFF8C90A6) else Color(0xFFA0A6B9)
+    val w = size.width
+    val h = size.height
+    fun pill(left: Float, top: Float, width: Float, height: Float, color: Color) {
+        val radius = h * height / 2f
+        drawRoundRect(color, Offset(left * w, top * h), Size(width * w, height * h), CornerRadius(radius))
+    }
+    drawRect(surface)
+    pill(0.49f, 0.13f, 0.42f, 0.19f, accent.copy(alpha = 0.8f))
+    pill(0.10f, 0.42f, 0.59f, 0.065f, ink)
+    pill(0.10f, 0.55f, 0.36f, 0.065f, ink)
+    pill(0.08f, 0.73f, 0.84f, 0.18f, if (dark) Color(0xFF36394D) else Color.White)
+    drawCircle(accent, h * 0.059f, Offset(w * 0.85f, h * 0.82f))
+}
 
-/** 预览色板：浅色/深色两套固定值，和原型的两套配色一致。 */
-private val PreviewLightSurface = Color(0xFFFFFFFF)
-private val PreviewLightEdge = Color(0xFFE7E8EE)
-private val PreviewLightBar = Color(0xFF7A7D8C)
-private val PreviewLightAccent = Color(0xFF4F46E5)
-private val PreviewDarkSurface = Color(0xFF171925)
-private val PreviewDarkEdge = Color(0xFF262938)
-private val PreviewDarkBar = Color(0xFF8C90A6)
-private val PreviewDarkAccent = Color(0xFFA5B4FC)
-private val PreviewAspectRatio = 1.55f
+private const val PreviewAspectRatio = 1.58f
 private val PreviewRingWidth = 2.dp
 private val PreviewRingGap = 4.dp
-private val PreviewEdgeWidth = 1.dp
-private val PreviewShape = RoundedCornerShape(12.dp)
-private val PreviewRingShape = RoundedCornerShape(16.dp)
+private val PreviewShape = RoundedCornerShape(10.dp)
+private val PreviewRingShape = RoundedCornerShape(14.dp)
 
+private enum class MenuTone(val light: Color, val dark: Color) {
+    Blue(Color(0xFF2361BD), Color(0xFF8CBBFF)),
+    Violet(Color(0xFF6346C5), Color(0xFFBCA6FF)),
+    Teal(Color(0xFF087969), Color(0xFF71D8C1)),
+    Amber(Color(0xFFAE590A), Color(0xFFFFBB75)),
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsMenuRow(
     @DrawableRes icon: Int,
     title: String,
+    tone: MenuTone,
     onClick: () -> Unit,
     trailing: String? = null,
-    /** 右侧用提醒样式的标签（例如「未配置」），而不是普通说明文字。 */
-    warn: Boolean = false,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val tint = if (colors.surface.luminance() < 0.5f) tone.dark else tone.light
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp)
-            .heightIn(min = 60.dp),
+        modifier = Modifier.fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SettingsIconTile(icon = icon)
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = 14.dp),
-        )
-        if (trailing != null) {
-            if (warn) {
-                // 原型里「未配置」是琥珀色的提示标签；主题没有这一对语义色，按明暗固定用原型那两套值
-                val darkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                Text(
-                    text = trailing,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (darkSurface) Color(0xFFFBBF6A) else Color(0xFFB45309),
-                    modifier = Modifier
-                        .background(
-                            color = if (darkSurface) Color(0xFF3A2D18) else Color(0xFFFEF3E2),
-                            shape = RoundedCornerShape(99.dp),
-                        )
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                )
-            } else {
-                Text(
-                    text = trailing,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            painterResource(icon),
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(start = 8.dp)
-                .size(18.dp),
+            tint = tint,
+            modifier = Modifier.size(34.dp)
+                .background(tint.copy(alpha = 0.11f), RoundedCornerShape(11.dp)).padding(7.dp),
         )
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                color = colors.onSurface,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            if (trailing != null) {
+                Text(
+                    trailing,
+                    color = colors.onSurface.copy(alpha = 0.65f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        MenuChevron()
     }
 }
 
-/** 语言：跟随系统 / 中文 / English，选中后 Activity 重建并换文案。 */
 @Composable
-private fun LanguagePage(
-    language: AppLanguage,
-    onSelect: (AppLanguage) -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        SettingsHeader(title = stringResource(R.string.settings_language))
-        Column(
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            AppLanguage.entries.forEach { option ->
-                SettingsOptionRow(
-                    title = stringResource(option.titleRes()),
-                    description = stringResource(option.descRes()),
-                    selected = option == language,
-                    onClick = { onSelect(option) },
-                )
-            }
+private fun MenuChevron() {
+    Icon(
+        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp),
+    )
+}
+
+@Composable
+private fun LanguagePage(language: AppLanguage, onSelect: (AppLanguage) -> Unit) {
+    SettingsOptions(stringResource(R.string.settings_language)) {
+        AppLanguage.entries.forEachIndexed { index, option ->
+            if (index > 0) SettingsGroupDivider(inset = false)
+            SettingsOptionRow(
+                title = stringResource(option.titleRes()),
+                description = stringResource(option.descRes()),
+                selected = option == language,
+                onClick = { onSelect(option) },
+            )
         }
     }
 }
 
-/** 导航样式：选中即生效并保存。 */
 @Composable
-private fun NavigationStylePage(
-    style: NavigationStyle,
-    onSelect: (NavigationStyle) -> Unit,
-) {
-    Column(Modifier.fillMaxSize()) {
-        SettingsHeader(title = stringResource(R.string.settings_navigation_style))
+private fun NavigationStylePage(style: NavigationStyle, onSelect: (NavigationStyle) -> Unit) {
+    SettingsOptions(stringResource(R.string.settings_navigation_style)) {
+        NavigationStyle.entries.forEachIndexed { index, option ->
+            if (index > 0) SettingsGroupDivider(inset = false)
+            SettingsOptionRow(
+                title = stringResource(option.titleRes()),
+                description = stringResource(option.descRes()),
+                selected = option == style,
+                onClick = { onSelect(option) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptions(title: String, options: @Composable ColumnScope.() -> Unit) {
+    SettingsMenuLayout(title) {
         Column(
-            // 与语言页一致：留出与顶部设置悬浮按钮的间距，卡片高度和起始位置对齐
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(SettingsListPadding),
         ) {
-            NavigationStyle.entries.forEach { option ->
-                SettingsOptionRow(
-                    title = stringResource(option.titleRes()),
-                    description = stringResource(option.descRes()),
-                    selected = option == style,
-                    onClick = { onSelect(option) },
-                )
-            }
+            SettingsGroup { Column(Modifier.selectableGroup(), content = options) }
+        }
+    }
+}
+
+@Composable
+private fun SettingsOptionRow(
+    title: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (selected) colors.primary else colors.onSurface,
+            )
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurface.copy(alpha = 0.66f),
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                tint = colors.onPrimary,
+                modifier = Modifier.size(22.dp).background(colors.primary, CircleShape).padding(3.dp),
+            )
+        } else {
+            Box(Modifier.size(22.dp).border(1.5.dp, colors.onSurfaceVariant.copy(alpha = 0.6f), CircleShape))
         }
     }
 }
@@ -1474,62 +1527,6 @@ private fun android.content.Context.openUrl(url: String) {
 
 /** 仓库地址：关于页与技术信息都指这里，换仓库只改这一处。 */
 private const val REPOSITORY_URL = "https://github.com/haiyutian25/jasmine2"
-
-@Composable
-private fun SettingsOptionRow(
-    title: String,
-    description: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            width = CardBorderWidth,
-            color = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(text = title, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
-            }
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Check,
-                        contentDescription = stringResource(R.string.settings_selected),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            } else {
-                // 未选中时占同宽，避免文字换行位置跳动
-                Box(Modifier.width(24.dp))
-            }
-        }
-    }
-}
 
 @Composable
 internal fun SettingsHeader(title: String) {

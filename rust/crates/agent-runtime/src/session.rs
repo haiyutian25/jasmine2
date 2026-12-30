@@ -1,6 +1,9 @@
 //! 会话执行：ReAct 循环、工具调度、参数校验、能力推导与权限强制、取消、输出隔离。
 
-use crate::compact::{SUMMARIZATION_PROMPT, build_compacted_history, format_summary_text};
+use crate::compact::{
+    CompactionEvent, CompactionPhase, CompactionReason, SUMMARIZATION_PROMPT,
+    build_compacted_history, format_summary_text,
+};
 use crate::context_budget::{
     ContextBudgetPolicy, ContextWindowTokenStatus, estimate_message_tokens, estimate_request_tokens,
 };
@@ -53,6 +56,7 @@ pub trait SessionListener: Send + Sync {
     fn on_text_delta(&self, text: &str);
     /// 推理模型的思考增量；与正文分开推送，不进入 assistant 消息内容。
     fn on_reasoning_delta(&self, _text: &str) {}
+    fn on_compaction(&self, _event: CompactionEvent) {}
     /// 由宿主针对本次调用显式确认，默认拒绝，模型文本不构成授权。
     fn confirm_tool_call(&self, _call: &ToolCall) -> bool {
         false
@@ -120,16 +124,46 @@ impl ChatSink for SessionSink<'_> {
     }
 }
 
-/// 压缩请求的摘要不推送给聊天界面，只统计重试次数；正文从 `ChatResponse` 读取。
+/// 摘要正文只从 ChatResponse 读取。首个增量立即通知，后续限频以减少跨 FFI 调用。
 struct CompactionSink<'a> {
     retries: &'a Cell<u32>,
+    listener: &'a dyn SessionListener,
+    event: CompactionEvent,
+    last_progress: Option<Instant>,
+}
+
+impl CompactionSink<'_> {
+    fn emit(&mut self, phase: CompactionPhase) {
+        self.event.phase = phase;
+        self.listener.on_compaction(self.event);
+    }
+
+    fn retry(&mut self) {
+        self.event.retries = self.event.retries.saturating_add(1);
+        self.event.summary_chars = 0;
+        self.last_progress = None;
+        self.emit(CompactionPhase::Retrying);
+    }
 }
 
 impl ChatSink for CompactionSink<'_> {
-    fn on_text(&mut self, _text: &str) {}
+    fn on_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.event.summary_chars += text.chars().count();
+        if self
+            .last_progress
+            .is_none_or(|t| t.elapsed().as_millis() >= 100)
+        {
+            self.last_progress = Some(Instant::now());
+            self.emit(CompactionPhase::Progress);
+        }
+    }
 
     fn on_retry(&mut self, _attempt: u32, _delay_ms: u64, _layer: &str) {
         self.retries.set(self.retries.get().saturating_add(1));
+        self.retry();
     }
 }
 
@@ -580,6 +614,7 @@ impl Failure {
 
 #[derive(Default)]
 struct TurnAccum {
+    compactions: i64,
     usage: Option<TokenUsage>,
     latest_usage: Option<TokenUsage>,
     retries: u32,
@@ -729,7 +764,13 @@ impl Session<'_> {
                     let can_compact = end > 1;
                     let mut compacted = false;
                     if can_compact && self.should_auto_compact(accum, messages, tools, end) {
-                        self.compact_history(messages, end, accum)?;
+                        self.compact_history(
+                            messages,
+                            end,
+                            tools,
+                            accum,
+                            CompactionReason::Budget,
+                        )?;
                         compacted = true;
                     }
                     // 同一模型步骤只允许一次压缩。工具提交后才有新的可压缩内容。
@@ -752,7 +793,13 @@ impl Session<'_> {
                             {
                                 self.report_loop(&metrics, false);
                                 metrics = LoopMetrics::default();
-                                self.compact_history(messages, end, accum)?;
+                                self.compact_history(
+                                    messages,
+                                    end,
+                                    tools,
+                                    accum,
+                                    CompactionReason::ContextLimit,
+                                )?;
                                 compacted = true;
                             }
                             Err(failure) => return Err(failure),
@@ -853,7 +900,13 @@ impl Session<'_> {
                         // 可选的回合末压缩失败也应保留已完成的回答。
                         self.report_loop(&metrics, true);
                         metrics = LoopMetrics::default();
-                        let _ = self.compact_history(messages, messages.len(), accum);
+                        let _ = self.compact_history(
+                            messages,
+                            messages.len(),
+                            tools,
+                            accum,
+                            CompactionReason::PostTurn,
+                        );
                     }
                     return Ok(());
                 }
@@ -912,10 +965,62 @@ impl Session<'_> {
         &self,
         messages: &mut Vec<Message>,
         end: usize,
+        tools: &[ToolSpec],
         accum: &mut TurnAccum,
+        reason: CompactionReason,
     ) -> Result<(), Failure> {
         ensure_active(self.cancel)?;
-        let mut input = messages[..end].to_vec();
+        accum.compactions += 1;
+        let mut sink = CompactionSink {
+            listener: self.listener,
+            retries: self.retries,
+            last_progress: None,
+            event: CompactionEvent {
+                id: accum.compactions,
+                reason,
+                phase: CompactionPhase::Started,
+                before_tokens: accum.active_context_tokens(messages, tools),
+                after_tokens: None,
+                context_size: self.config.resolved_context_window(),
+                before_messages: messages.len() - 1,
+                after_messages: None,
+                summary_chars: 0,
+                retries: 0,
+            },
+        };
+        sink.emit(CompactionPhase::Started);
+        let suffix = match self.generate_summary(&messages[..end], accum, &mut sink) {
+            Ok(text) => text,
+            Err(failure) => {
+                sink.emit(if failure.error.code == "E_CANCELLED" {
+                    CompactionPhase::Cancelled
+                } else {
+                    CompactionPhase::Failed
+                });
+                return Err(failure);
+            }
+        };
+        sink.event.summary_chars = suffix.chars().count();
+        let summary = format_summary_text(&suffix);
+        let compacted = build_compacted_history(&messages[1..end], &summary);
+        messages.splice(1..end, compacted);
+        accum.reset_context_reporting();
+        if let Some(history) = self.history_sink {
+            history.on_compacted(messages);
+        }
+        sink.event.after_tokens = Some(accum.active_context_tokens(messages, tools));
+        sink.event.after_messages = Some(messages.len() - 1);
+        sink.emit(CompactionPhase::Completed);
+        Ok(())
+    }
+
+    fn generate_summary(
+        &self,
+        history: &[Message],
+        accum: &mut TurnAccum,
+        sink: &mut CompactionSink<'_>,
+    ) -> Result<String, Failure> {
+        let mut input = history.to_vec();
         let prompt = self
             .config
             .compact_prompt
@@ -923,19 +1028,16 @@ impl Session<'_> {
             .filter(|text| !text.trim().is_empty())
             .unwrap_or(SUMMARIZATION_PROMPT);
         input.push(Message::user(prompt));
-        let summary_suffix = loop {
+        loop {
             ensure_active(self.cancel)?;
             let request = ChatRequest {
                 messages: &input,
                 tools: &[],
                 reasoning_effort: self.config.reasoning_effort.as_deref(),
             };
-            let mut sink = CompactionSink {
-                retries: self.retries,
-            };
             accum.model_calls = accum.model_calls.saturating_add(1);
             let started = Instant::now();
-            let result = self.provider.complete(&request, self.cancel, &mut sink);
+            let result = self.provider.complete(&request, self.cancel, sink);
             let usage = match &result {
                 Ok(response) => response.usage,
                 Err(error) => error.token_usage(),
@@ -957,7 +1059,7 @@ impl Session<'_> {
             );
             ensure_active(self.cancel)?;
             match result {
-                Ok(response) if valid => break response.content,
+                Ok(response) if valid => return Ok(response.content),
                 Ok(_) => {
                     return Err(Failure::runtime(RuntimeError::new(
                         "E_COMPACTION_FAILED",
@@ -971,6 +1073,7 @@ impl Session<'_> {
                         .take_while(|m| m.role == Role::Tool)
                         .count();
                     input.drain(1..next);
+                    sink.retry();
                 }
                 Err(error) => {
                     return Err(Failure {
@@ -979,15 +1082,7 @@ impl Session<'_> {
                     });
                 }
             }
-        };
-        let summary = format_summary_text(&summary_suffix);
-        let compacted = build_compacted_history(&messages[1..end], &summary);
-        messages.splice(1..end, compacted);
-        accum.reset_context_reporting();
-        if let Some(sink) = self.history_sink {
-            sink.on_compacted(messages);
         }
-        Ok(())
     }
 
     fn await_model(
@@ -1149,6 +1244,7 @@ mod tests {
     use std::time::Duration;
 
     struct RecordingListener {
+        compactions: Mutex<Vec<CompactionEvent>>,
         deltas: Mutex<Vec<String>>,
         reasoning_deltas: Mutex<Vec<String>>,
         tool_calls: Mutex<Vec<(String, String)>>,
@@ -1158,6 +1254,7 @@ mod tests {
     impl RecordingListener {
         fn new() -> Self {
             Self {
+                compactions: Mutex::default(),
                 deltas: Mutex::new(Vec::new()),
                 reasoning_deltas: Mutex::new(Vec::new()),
                 tool_calls: Mutex::new(Vec::new()),
@@ -1167,6 +1264,10 @@ mod tests {
     }
 
     impl SessionListener for RecordingListener {
+        fn on_compaction(&self, event: CompactionEvent) {
+            self.compactions.lock().unwrap().push(event);
+        }
+
         fn on_text_delta(&self, text: &str) {
             self.deltas.lock().unwrap().push(text.to_string());
         }
@@ -2254,6 +2355,28 @@ mod tests {
         assert!(!requests[1].tools.is_empty());
         // 压缩摘要不推送给聊天界面。
         assert_eq!(listener.deltas.lock().unwrap().as_slice(), ["最终回答"]);
+        let events = listener.compactions.lock().unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].phase, CompactionPhase::Started);
+        assert_eq!(events[1].phase, CompactionPhase::Progress);
+        assert_eq!(events[1].summary_chars, 5);
+        assert_eq!(events[2].phase, CompactionPhase::Completed);
+        assert!(
+            events
+                .iter()
+                .all(|e| e.id == 1 && e.reason == CompactionReason::Budget)
+        );
+        assert_eq!(
+            events[0].before_tokens,
+            900 + estimate_message_tokens(second.last().unwrap())
+        );
+        assert_eq!(events[0].before_messages, 3);
+        assert_eq!(events[0].after_tokens, None);
+        assert_eq!(
+            events[2].after_tokens,
+            Some(estimate_request_tokens(second, &requests[1].tools))
+        );
+        assert_eq!(events[2].after_messages, Some(second.len() - 1));
         // 历史检查点收到压缩后的完整快照，且最终回答写入结果。
         let snapshots = history_sink.0.lock().unwrap();
         assert!(snapshots.iter().any(|snapshot| {
@@ -2287,6 +2410,7 @@ mod tests {
         cfg.context_window_tokens = Some(1_000);
         cfg.auto_compact_token_limit = Some(100);
         let history = vec![Message::user("最早的问题"), Message::user("较新的问题")];
+        let listener = RecordingListener::new();
         let outcome = run_session_with_history_collect(
             &artifact,
             &registry,
@@ -2294,11 +2418,16 @@ mod tests {
             &cfg,
             &history,
             "当前问题",
-            &RecordingListener::new(),
+            &listener,
             None,
             &CancelToken::new(),
         );
         outcome.result.unwrap();
+        let events = listener.compactions.lock().unwrap();
+        assert_eq!(events[1].phase, CompactionPhase::Retrying);
+        assert_eq!(events[1].summary_chars, 0);
+        assert_eq!(events.last().unwrap().retries, 1);
+        assert!(events.iter().all(|e| e.id == 1));
         let requests = provider.requests();
         assert_eq!(requests.len(), 3);
         assert!(
@@ -2379,6 +2508,9 @@ mod tests {
                 .any(|message| message.content.starts_with(&format!("{SUMMARY_PREFIX}\n")))
         );
         assert_eq!(listener.deltas.lock().unwrap().as_slice(), ["恢复后的回答"]);
+        let events = listener.compactions.lock().unwrap();
+        assert_eq!(events[0].reason, CompactionReason::ContextLimit);
+        assert_eq!(events.last().unwrap().phase, CompactionPhase::Completed);
     }
 
     #[test]
@@ -2422,6 +2554,7 @@ mod tests {
             }
             let history = vec![Message::user("历史"), Message::assistant("旧回答")];
             let sink = Snapshots::default();
+            let listener = RecordingListener::new();
             let outcome = run_session_with_history_persisting(
                 &artifact,
                 &registry,
@@ -2429,7 +2562,7 @@ mod tests {
                 &cfg,
                 history.clone(),
                 "新问题",
-                &RecordingListener::new(),
+                &listener,
                 None,
                 &cancel,
                 &sink,
@@ -2444,6 +2577,18 @@ mod tests {
             );
             assert_eq!(outcome.messages[1..3], history);
             assert_eq!(sink.0.lock().unwrap().len(), 1);
+            let events = listener.compactions.lock().unwrap();
+            let last = events.last().unwrap();
+            assert_eq!(
+                last.phase,
+                if cancelled {
+                    CompactionPhase::Cancelled
+                } else {
+                    CompactionPhase::Failed
+                }
+            );
+            assert_eq!(last.after_tokens, None);
+            assert_eq!(last.after_messages, None);
         }
     }
 
@@ -2605,6 +2750,7 @@ mod tests {
             Ok(answer),
             Err(ProviderError::Transport("summary failed".into())),
         ]);
+        let listener = RecordingListener::new();
         let outcome = run_session_with_history_collect(
             &artifact,
             &registry,
@@ -2612,11 +2758,14 @@ mod tests {
             &cfg,
             &[],
             "问题",
-            &RecordingListener::new(),
+            &listener,
             None,
             &CancelToken::new(),
         );
         outcome.result.unwrap();
+        let events = listener.compactions.lock().unwrap();
+        assert_eq!(events[0].reason, CompactionReason::PostTurn);
+        assert_eq!(events.last().unwrap().phase, CompactionPhase::Failed);
         assert_eq!(provider.requests().len(), 2);
         assert_eq!(outcome.messages.last().unwrap().content, "完成");
         assert_eq!(outcome.latest_usage.unwrap().prompt_tokens, 750);

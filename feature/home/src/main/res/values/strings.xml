@@ -3,7 +3,8 @@
 <resources>
     <string name="settings_title">设置</string>
     <string name="settings_section_appearance">外观与语言</string>
-    <string name="settings_section_other">其他</string>
+    <string name="settings_section_app">应用</string>
+    <string name="settings_section_diagnostics">诊断</string>
     <string name="settings_color_mode">颜色模式</string>
     <string name="settings_language">语言</string>
     <string name="settings_navigation_style">导航样式</string>
@@ -124,8 +125,19 @@
     <string name="setup_back">返回主界面</string>
     <string name="nav_board">对弈</string>
     <string name="nav_chat">聊天</string>
-    <string name="settings_model_provider">模型配置</string>
-    <string name="settings_model_not_configured">未配置</string>
+    <string name="settings_model_provider">模型服务</string>
+    <string name="settings_model_current">当前模型 · %1$s</string>
+    <string name="settings_model_active">使用中</string>
+    <string name="settings_model_add">添加服务商</string>
+    <string name="settings_model_edit">编辑服务商</string>
+    <string name="settings_model_empty">还没有模型服务</string>
+    <string name="settings_model_empty_hint">添加服务商后，就可以在聊天中选择模型。</string>
+    <string name="settings_model_setup_hint">请先前往「设置 → 模型服务」添加服务商。</string>
+    <string name="settings_model_input_limit">最大输入 %1$s</string>
+    <plurals name="settings_model_count">
+        <item quantity="other">已配置 %1$d 个模型</item>
+    </plurals>
+    <string name="settings_model_not_configured">添加服务商，配置聊天模型</string>
     <string name="settings_model_protocol">协议</string>
     <string name="settings_model_base_url">Base URL</string>
     <string name="settings_model_name">模型名</string>

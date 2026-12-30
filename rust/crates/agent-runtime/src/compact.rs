@@ -8,6 +8,39 @@
 use crate::token_utils::{approx_token_count, plan_token_truncation};
 use agent_protocol::{Message, Role};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionReason {
+    Budget,
+    ContextLimit,
+    PostTurn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionPhase {
+    Started,
+    Progress,
+    Retrying,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// 同一回合按 id 更新。窗口用量包含工具和待处理输入，消息数不含 system。
+/// 只上报摘要字符数，摘要和压缩提示词不进入聊天流。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactionEvent {
+    pub id: i64,
+    pub reason: CompactionReason,
+    pub phase: CompactionPhase,
+    pub before_tokens: i64,
+    pub after_tokens: Option<i64>,
+    pub context_size: Option<i64>,
+    pub before_messages: usize,
+    pub after_messages: Option<usize>,
+    pub summary_chars: usize,
+    pub retries: u32,
+}
+
 /// codex `codex_prompts::SUMMARIZATION_PROMPT`（prompts/templates/compact/prompt.md）。
 pub const SUMMARIZATION_PROMPT: &str = include_str!("../templates/compact/prompt.md");
 

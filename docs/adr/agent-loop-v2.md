@@ -72,6 +72,14 @@ Rust 从模型配置的上下文档位或 `maxInputTokens` 解析窗口，宿主
 
 `HistorySink.on_compacted` 立即合并回合检查点，并在同一会话文件的 `compacted` 字段记录替换内容、已覆盖的历史范围和新窗口的用量起点。聊天页继续读取完整的 `messages`，列表标题和消息数不受摘要影响。重开会话时，模型只读取替换内容和之后追加的消息。旧版文件缺少上述字段时按完整历史恢复。
 
+### 聊天页的压缩状态
+
+运行时通过 `SessionListener.on_compaction` 和 UniFFI 的 `FfiSessionListener.onCompaction` 推送统计快照。数据层将快照映射为 `ChatStreamEvent.Compaction`。界面按助手消息 ID 和回合内压缩 ID 更新卡片。达到预算、供应商报告超限和回合结束都可能触发压缩。重试沿用原 ID，下一次压缩分配新 ID。
+
+摘要首个文本增量到达时立即报告字符数，后续进度通知至少间隔 100 毫秒。完成时以最终摘要的字符数为准。事件不包含摘要正文或思考过程。前后用量都包含系统提示词、工具定义和待处理输入，消息数不含系统消息。只有成功替换上下文后才报告压缩后用量。界面用 `ChatContextUsage.isEstimated` 标记估算值，收到新的模型用量快照后再显示分类明细。
+
+卡片属于聊天页的流式状态，重新打开历史时只还原原有聊天记录。停止生成或流异常结束时，界面会结束仍在运行的卡片。新增回调改变了 UniFFI 接口，两个架构的原生库和 Kotlin 绑定应同步更新。
+
 ## 兼容与验证
 
 从 v2 迁移时，从 [循环清单](../../rust/crates/loops/loop-react/module.toml) 删除 `max_model_calls`、`max_tool_rounds` 和 `max_tool_output_tokens`，重新构建内嵌产物。UniFFI 的 `AssemblyPreview` 移除了 `maxModelCalls` 和 `maxToolRounds`。arm64-v8a、x86_64 原生库与生成的 Kotlin 绑定需要一起发布。为兼容 API 26 和 27，绑定使用 UniFFI 的 Java 8 兼容模式，避免直接调用高版本系统才提供的引用管理 API。

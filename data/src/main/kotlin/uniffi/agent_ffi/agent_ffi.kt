@@ -730,9 +730,12 @@ internal interface UniffiCallbackInterfaceFfiSessionListenerMethod6 : com.sun.jn
     fun callback(`uniffiHandle`: Long,`snapshot`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceFfiSessionListenerMethod7 : com.sun.jna.Callback {
+    fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
+}
+internal interface UniffiCallbackInterfaceFfiSessionListenerMethod8 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("uniffiFree", "uniffiClone", "onDelta", "onToolCall", "onToolResult", "onError", "onFinished", "onTurnMetrics", "onContextUsage", "onRetry")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "onDelta", "onToolCall", "onToolResult", "onError", "onFinished", "onTurnMetrics", "onContextUsage", "onCompaction", "onRetry")
 internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
     @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
@@ -743,7 +746,8 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
     @JvmField internal var `onFinished`: UniffiCallbackInterfaceFfiSessionListenerMethod4? = null,
     @JvmField internal var `onTurnMetrics`: UniffiCallbackInterfaceFfiSessionListenerMethod5? = null,
     @JvmField internal var `onContextUsage`: UniffiCallbackInterfaceFfiSessionListenerMethod6? = null,
-    @JvmField internal var `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod7? = null,
+    @JvmField internal var `onCompaction`: UniffiCallbackInterfaceFfiSessionListenerMethod7? = null,
+    @JvmField internal var `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod8? = null,
 ) : Structure() {
     class UniffiByValue(
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
@@ -755,8 +759,9 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
         `onFinished`: UniffiCallbackInterfaceFfiSessionListenerMethod4? = null,
         `onTurnMetrics`: UniffiCallbackInterfaceFfiSessionListenerMethod5? = null,
         `onContextUsage`: UniffiCallbackInterfaceFfiSessionListenerMethod6? = null,
-        `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod7? = null,
-    ): UniffiVTableCallbackInterfaceFfiSessionListener(`uniffiFree`,`uniffiClone`,`onDelta`,`onToolCall`,`onToolResult`,`onError`,`onFinished`,`onTurnMetrics`,`onContextUsage`,`onRetry`,), Structure.ByValue
+        `onCompaction`: UniffiCallbackInterfaceFfiSessionListenerMethod7? = null,
+        `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod8? = null,
+    ): UniffiVTableCallbackInterfaceFfiSessionListener(`uniffiFree`,`uniffiClone`,`onDelta`,`onToolCall`,`onToolResult`,`onError`,`onFinished`,`onTurnMetrics`,`onContextUsage`,`onCompaction`,`onRetry`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceFfiSessionListener) {
         `uniffiFree` = other.`uniffiFree`
@@ -768,6 +773,7 @@ internal open class UniffiVTableCallbackInterfaceFfiSessionListener(
         `onFinished` = other.`onFinished`
         `onTurnMetrics` = other.`onTurnMetrics`
         `onContextUsage` = other.`onContextUsage`
+        `onCompaction` = other.`onCompaction`
         `onRetry` = other.`onRetry`
     }
 
@@ -848,6 +854,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_turn_metrics(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_context_usage(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_compaction(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry(
     ): Int
@@ -944,6 +952,8 @@ internal object UniffiLib {
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_turn_metrics(`ptr`: Long,`metrics`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_context_usage(`ptr`: Long,`snapshot`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_compaction(`ptr`: Long,`event`: RustBuffer.ByValue,uniffi_out_err: Pointer,
     ): Unit
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_retry(`ptr`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
@@ -1154,7 +1164,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_context_usage() and 0xFFFF) != 22589) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry() and 0xFFFF) != 22096) {
+    if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_compaction() and 0xFFFF) != 6494) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_retry() and 0xFFFF) != 2020) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_sessionhandle_cancel() and 0xFFFF) != 46552) {
@@ -1350,6 +1363,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
     }
 }
 
@@ -2332,6 +2368,8 @@ public interface FfiSessionListener {
      */
     fun `onContextUsage`(`snapshot`: FfiContextUsageSnapshot)
     
+    fun `onCompaction`(`event`: FfiCompactionEvent)
+
     /**
      * 发生一次重试（`layer` 为 `request` / `stream`）。
      */
@@ -2555,6 +2593,19 @@ open class FfiSessionListenerImpl: Disposable, AutoCloseable, FfiSessionListener
     
     
 
+    override fun `onCompaction`(`event`: FfiCompactionEvent)
+        =
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_ffisessionlistener_on_compaction(
+        it,
+
+        FfiConverterTypeFfiCompactionEvent.lower(`event`),_status)
+}
+    }
+
+
+
     
     /**
      * 发生一次重试（`layer` 为 `request` / `stream`）。
@@ -2682,7 +2733,19 @@ internal object uniffiCallbackInterfaceFfiSessionListener {
             uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
         }
     }
-    internal object `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod7 {
+    internal object `onCompaction`: UniffiCallbackInterfaceFfiSessionListenerMethod7 {
+        override fun callback(`uniffiHandle`: Long,`event`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
+            val uniffiObj = FfiConverterTypeFfiSessionListener.handleMap.get(uniffiHandle)
+            val makeCall = { ->
+                uniffiObj.`onCompaction`(
+                    FfiConverterTypeFfiCompactionEvent.lift(`event`),
+                )
+            }
+            val writeReturn = { _: Unit -> Unit }
+            uniffiTraitInterfaceCall(uniffiCallStatus, makeCall, writeReturn)
+        }
+    }
+    internal object `onRetry`: UniffiCallbackInterfaceFfiSessionListenerMethod8 {
         override fun callback(`uniffiHandle`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeFfiSessionListener.handleMap.get(uniffiHandle)
             val makeCall = { ->
@@ -2719,6 +2782,7 @@ internal object uniffiCallbackInterfaceFfiSessionListener {
         `onFinished`,
         `onTurnMetrics`,
         `onContextUsage`,
+        `onCompaction`,
         `onRetry`,
     )
 
@@ -3163,6 +3227,84 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
             FfiConverterSequenceString.write(value.`modelProtocols`, buf)
             FfiConverterOptionalString.write(value.`modelCredential`, buf)
             FfiConverterBoolean.write(value.`requireFinalAnswer`, buf)
+    }
+}
+
+
+
+data class FfiCompactionEvent (
+    var `id`: kotlin.Long
+    ,
+    var `phase`: FfiCompactionPhase
+    ,
+    var `reason`: FfiCompactionReason
+    ,
+    var `beforeTokens`: kotlin.Long
+    ,
+    var `afterTokens`: kotlin.Long?
+    ,
+    var `contextSize`: kotlin.Long?
+    ,
+    var `beforeMessages`: kotlin.Int
+    ,
+    var `afterMessages`: kotlin.Int?
+    ,
+    var `summaryChars`: kotlin.Int
+    ,
+    var `retries`: kotlin.Int
+
+){
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCompactionEvent: FfiConverterRustBuffer<FfiCompactionEvent> {
+    override fun read(buf: ByteBuffer): FfiCompactionEvent {
+        return FfiCompactionEvent(
+            FfiConverterLong.read(buf),
+            FfiConverterTypeFfiCompactionPhase.read(buf),
+            FfiConverterTypeFfiCompactionReason.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterOptionalInt.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FfiCompactionEvent) = (
+            FfiConverterLong.allocationSize(value.`id`) +
+            FfiConverterTypeFfiCompactionPhase.allocationSize(value.`phase`) +
+            FfiConverterTypeFfiCompactionReason.allocationSize(value.`reason`) +
+            FfiConverterLong.allocationSize(value.`beforeTokens`) +
+            FfiConverterOptionalLong.allocationSize(value.`afterTokens`) +
+            FfiConverterOptionalLong.allocationSize(value.`contextSize`) +
+            FfiConverterInt.allocationSize(value.`beforeMessages`) +
+            FfiConverterOptionalInt.allocationSize(value.`afterMessages`) +
+            FfiConverterInt.allocationSize(value.`summaryChars`) +
+            FfiConverterInt.allocationSize(value.`retries`)
+    )
+
+    override fun write(value: FfiCompactionEvent, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`id`, buf)
+            FfiConverterTypeFfiCompactionPhase.write(value.`phase`, buf)
+            FfiConverterTypeFfiCompactionReason.write(value.`reason`, buf)
+            FfiConverterLong.write(value.`beforeTokens`, buf)
+            FfiConverterOptionalLong.write(value.`afterTokens`, buf)
+            FfiConverterOptionalLong.write(value.`contextSize`, buf)
+            FfiConverterInt.write(value.`beforeMessages`, buf)
+            FfiConverterOptionalInt.write(value.`afterMessages`, buf)
+            FfiConverterInt.write(value.`summaryChars`, buf)
+            FfiConverterInt.write(value.`retries`, buf)
     }
 }
 
@@ -4319,6 +4461,79 @@ public object FfiConverterTypeAgentFfiError : FfiConverterRustBuffer<AgentFfiExc
 
 
 
+
+enum class FfiCompactionPhase {
+
+    STARTED,
+    PROGRESS,
+    RETRYING,
+    COMPLETED,
+    FAILED,
+    CANCELLED;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCompactionPhase: FfiConverterRustBuffer<FfiCompactionPhase> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiCompactionPhase.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiCompactionPhase) = 4UL
+
+    override fun write(value: FfiCompactionPhase, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class FfiCompactionReason {
+
+    BUDGET,
+    CONTEXT_LIMIT,
+    POST_TURN;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFfiCompactionReason: FfiConverterRustBuffer<FfiCompactionReason> {
+    override fun read(buf: ByteBuffer) = try {
+        FfiCompactionReason.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FfiCompactionReason) = 4UL
+
+    override fun write(value: FfiCompactionReason, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 /**
  * 一段流式增量的类型：正文或思考内容。
  */
@@ -4391,6 +4606,38 @@ public object FfiConverterTypeFfiRole: FfiConverterRustBuffer<FfiRole> {
 }
 
 
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalInt: FfiConverterRustBuffer<kotlin.Int?> {
+    override fun read(buf: ByteBuffer): kotlin.Int? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterInt.read(buf)
+    }
+
+    override fun allocationSize(value: kotlin.Int?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterInt.allocationSize(value)
+        }
+    }
+
+    override fun write(value: kotlin.Int?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterInt.write(value, buf)
+        }
+    }
+}
 
 
 

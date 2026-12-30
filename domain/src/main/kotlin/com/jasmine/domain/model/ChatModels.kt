@@ -84,5 +84,7 @@ sealed interface ChatStreamEvent {
     data class ConversationStarted(val id: String) : ChatStreamEvent
     /** 回合结束后的上下文用量快照（Rust 计算并推送）。 */
     data class ContextUsage(val usage: ChatContextUsage) : ChatStreamEvent
+    /** 同一回合可多次压缩，每次按 compaction.id 更新。 */
+    data class Compaction(val compaction: ChatCompaction) : ChatStreamEvent
     data object Completed : ChatStreamEvent
 }

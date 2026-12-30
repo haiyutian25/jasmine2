@@ -74,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -358,6 +359,7 @@ internal fun HomeScreenContent(
                 modelName = composerModelName,
                 levelName = composerEffort,
                 contextPercent = contextPercent,
+                contextEstimated = state.contextUsage?.isEstimated == true,
                 onModelClick = { showModelSheet = true },
                 onContextClick = { showContextSheet = true },
             )
@@ -547,6 +549,7 @@ private fun ChatComposer(
     modelName: String,
     levelName: String,
     contextPercent: Int?,
+    contextEstimated: Boolean,
     onModelClick: () -> Unit,
     onContextClick: () -> Unit,
 ) {
@@ -675,6 +678,7 @@ private fun ChatComposer(
                 }
                 ContextUsageButton(
                     percent = contextPercent,
+                    estimated = contextEstimated,
                     color = mutedColor,
                     onClick = onContextClick,
                 )
@@ -686,6 +690,7 @@ private fun ChatComposer(
 @Composable
 private fun ContextUsageButton(
     percent: Int?,
+    estimated: Boolean,
     color: Color,
     onClick: () -> Unit,
 ) {
@@ -721,7 +726,7 @@ private fun ContextUsageButton(
             }
         }
         Text(
-            text = contextPercentText(percent),
+            text = if (estimated && percent != null) "≈$percent%" else contextPercentText(percent),
             color = color,
             fontSize = 14.sp,
             lineHeight = 21.sp,
@@ -974,12 +979,23 @@ private fun ChatMessageItem(
     }
 
     val errorColor = MaterialTheme.colorScheme.error
+    val byToolCount = remember(message.compactions) {
+        message.compactions.filterNot { it.afterAnswer }.groupBy { it.toolsBefore }
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        byToolCount[0]?.forEach { card ->
+            ChatCompactionCard(card)
+        }
         if (message.reasoning.isNotBlank()) {
             ThoughtSection(message, fgColor, mutedColor, lineColor)
         }
-        message.toolCards.forEach { card ->
-            ToolCard(card, fgColor, mutedColor, lineColor, errorColor)
+        message.toolCards.forEachIndexed { index, card ->
+            key(index, card.callId) {
+                ToolCard(card, fgColor, mutedColor, lineColor, errorColor)
+            }
+            byToolCount[index + 1]?.forEach { compaction ->
+                ChatCompactionCard(compaction)
+            }
         }
         val openUiSource = remember(message.content) { openUiSource(message.content) }
         if (message.content.isNotEmpty()) {
@@ -1001,8 +1017,14 @@ private fun ChatMessageItem(
                     parserConfig = MarkdownParserConfig.LlmStreaming,
                 )
             }
-        } else if (message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning }) {
+        } else if (
+            message.isStreaming && message.reasoning.isBlank() && message.toolCards.none { it.isRunning } &&
+            message.compactions.none { it.isRunning }
+        ) {
             ShimmerText("正在等待响应…", mutedColor, fgColor)
+        }
+        message.compactions.forEach { card ->
+            if (card.afterAnswer) ChatCompactionCard(card)
         }
         message.error?.let { error ->
             Text("出错：$error", color = errorColor, fontSize = 14.sp)

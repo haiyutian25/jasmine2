@@ -8,6 +8,9 @@ import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppLogFile
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatCompaction
+import com.jasmine.domain.model.ChatCompactionPhase
+import com.jasmine.domain.model.ChatCompactionReason
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatModelProfile
@@ -36,6 +39,15 @@ internal data class ChatToolCardUi(
     }
 }
 
+/** 固定首次出现的位置，避免后续工具调用把压缩卡片挤到消息末尾。 */
+internal data class ChatCompactionUi(val snapshot: ChatCompaction, val toolsBefore: Int) {
+    val afterAnswer: Boolean get() = snapshot.reason == ChatCompactionReason.POST_TURN
+    val isRunning: Boolean get() = when (snapshot.phase) {
+        ChatCompactionPhase.STARTED, ChatCompactionPhase.PROGRESS, ChatCompactionPhase.RETRYING -> true
+        ChatCompactionPhase.COMPLETED, ChatCompactionPhase.CANCELLED, ChatCompactionPhase.FAILED -> false
+    }
+}
+
 /** 聊天消息在界面上的状态。 */
 internal data class ChatMessageUi(
     val id: Long,
@@ -47,6 +59,8 @@ internal data class ChatMessageUi(
     val reasoningSeconds: Int? = null,
     /** 工具调用与结果卡片。 */
     val toolCards: List<ChatToolCardUi> = emptyList(),
+    /** 上下文压缩状态卡片。 */
+    val compactions: List<ChatCompactionUi> = emptyList(),
     /** 动态 UI（OpenUI Lang）渲染器保存的状态 JSON。 */
     val uiState: String? = null,
     val isStreaming: Boolean = false,

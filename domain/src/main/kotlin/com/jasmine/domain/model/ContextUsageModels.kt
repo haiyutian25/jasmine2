@@ -24,6 +24,29 @@ data class ChatContextUsage(
     val lastTokens: Long,
     val contextSize: Long? = null,
     val usageByCategory: ChatUsageByCategory? = null,
+    /** 压缩后到下一次服务商用量回报之间，显示运行时的估算。 */
+    val isEstimated: Boolean = false,
+)
+
+enum class ChatCompactionPhase { STARTED, PROGRESS, RETRYING, COMPLETED, FAILED, CANCELLED }
+
+enum class ChatCompactionReason { BUDGET, CONTEXT_LIMIT, POST_TURN }
+
+/**
+ * 一次上下文压缩的状态快照。前后用量均包含待处理输入，压缩后的用量是估算值。
+ * 消息数不含系统消息。仅压缩成功时提供 afterTokens 和 afterMessages。
+ */
+data class ChatCompaction(
+    val id: Long,
+    val phase: ChatCompactionPhase,
+    val reason: ChatCompactionReason,
+    val beforeTokens: Long,
+    val afterTokens: Long? = null,
+    val contextSize: Long? = null,
+    val beforeMessages: Int = 0,
+    val afterMessages: Int? = null,
+    val summaryChars: Int = 0,
+    val retries: Int = 0,
 )
 
 /**

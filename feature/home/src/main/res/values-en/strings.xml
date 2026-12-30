@@ -3,7 +3,8 @@
 <resources>
     <string name="settings_title">Settings</string>
     <string name="settings_section_appearance">Appearance and language</string>
-    <string name="settings_section_other">More</string>
+    <string name="settings_section_app">App</string>
+    <string name="settings_section_diagnostics">Diagnostics</string>
     <string name="settings_color_mode">Color mode</string>
     <string name="settings_language">Language</string>
     <string name="settings_navigation_style">Navigation style</string>
@@ -124,8 +125,20 @@
     <string name="setup_back">Back to home</string>
     <string name="nav_board">Play</string>
     <string name="nav_chat">Chat</string>
-    <string name="settings_model_provider">Model provider</string>
-    <string name="settings_model_not_configured">Not set</string>
+    <string name="settings_model_provider">Model services</string>
+    <string name="settings_model_current">Current model · %1$s</string>
+    <string name="settings_model_active">In use</string>
+    <string name="settings_model_add">Add provider</string>
+    <string name="settings_model_edit">Edit provider</string>
+    <string name="settings_model_empty">No model services yet</string>
+    <string name="settings_model_empty_hint">Add a provider to choose a model in chat.</string>
+    <string name="settings_model_setup_hint">Add a provider in Settings → Model services first.</string>
+    <string name="settings_model_input_limit">Max input %1$s</string>
+    <plurals name="settings_model_count">
+        <item quantity="one">%1$d model configured</item>
+        <item quantity="other">%1$d models configured</item>
+    </plurals>
+    <string name="settings_model_not_configured">Add a provider to set up a chat model</string>
     <string name="settings_model_protocol">Protocol</string>
     <string name="settings_model_base_url">Base URL</string>
     <string name="settings_model_name">Model name</string>

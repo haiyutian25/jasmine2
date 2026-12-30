@@ -11,6 +11,7 @@ use agent_models::{
     local_custom_models_file_path, strip_custom_local_model_prefix,
 };
 use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
+use agent_runtime::compact::{CompactionEvent, CompactionPhase, CompactionReason};
 use agent_runtime::{
     HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
     check_session_ready, run_session_with_history_persisting, verify_artifact,
@@ -259,6 +260,66 @@ pub struct FfiContextUsageSnapshot {
     pub usage_by_category: Option<FfiUsageByCategory>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCompactionPhase {
+    Started,
+    Progress,
+    Retrying,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCompactionReason {
+    Budget,
+    ContextLimit,
+    PostTurn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiCompactionEvent {
+    pub id: i64,
+    pub phase: FfiCompactionPhase,
+    pub reason: FfiCompactionReason,
+    pub before_tokens: i64,
+    pub after_tokens: Option<i64>,
+    pub context_size: Option<i64>,
+    pub before_messages: i32,
+    pub after_messages: Option<i32>,
+    pub summary_chars: i32,
+    pub retries: i32,
+}
+
+impl From<CompactionEvent> for FfiCompactionEvent {
+    fn from(event: CompactionEvent) -> Self {
+        let count = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+        Self {
+            id: event.id,
+            phase: match event.phase {
+                CompactionPhase::Started => FfiCompactionPhase::Started,
+                CompactionPhase::Progress => FfiCompactionPhase::Progress,
+                CompactionPhase::Retrying => FfiCompactionPhase::Retrying,
+                CompactionPhase::Completed => FfiCompactionPhase::Completed,
+                CompactionPhase::Failed => FfiCompactionPhase::Failed,
+                CompactionPhase::Cancelled => FfiCompactionPhase::Cancelled,
+            },
+            reason: match event.reason {
+                CompactionReason::Budget => FfiCompactionReason::Budget,
+                CompactionReason::ContextLimit => FfiCompactionReason::ContextLimit,
+                CompactionReason::PostTurn => FfiCompactionReason::PostTurn,
+            },
+            before_tokens: event.before_tokens,
+            after_tokens: event.after_tokens,
+            context_size: event.context_size,
+            before_messages: count(event.before_messages),
+            after_messages: event.after_messages.map(count),
+            summary_chars: count(event.summary_chars),
+            retries: i32::try_from(event.retries).unwrap_or(i32::MAX),
+        }
+    }
+}
+
 /// 持久化的 context-usage 事实（会话最近一条）。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiPersistedContextUsage {
@@ -294,6 +355,7 @@ pub trait FfiSessionListener: Send + Sync {
     fn on_turn_metrics(&self, metrics: FfiTurnMetrics);
     /// 本轮会话结束后推送最新的上下文用量快照。
     fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot);
+    fn on_compaction(&self, event: FfiCompactionEvent);
     /// 发生一次重试（`layer` 为 `request` / `stream`）。
     fn on_retry(&self, attempt: u32, delay_ms: u64, layer: String);
 }
@@ -303,6 +365,10 @@ struct FfiListenerAdapter {
 }
 
 impl SessionListener for FfiListenerAdapter {
+    fn on_compaction(&self, event: CompactionEvent) {
+        self.listener.on_compaction(event.into());
+    }
+
     fn on_text_delta(&self, text: &str) {
         self.listener.on_delta(FfiDeltaKind::Text, text.to_string());
     }
@@ -1494,6 +1560,7 @@ mod tests {
         fn on_finished(&self) {}
         fn on_turn_metrics(&self, _metrics: FfiTurnMetrics) {}
         fn on_context_usage(&self, _snapshot: FfiContextUsageSnapshot) {}
+        fn on_compaction(&self, _event: FfiCompactionEvent) {}
         fn on_retry(&self, _attempt: u32, _delay_ms: u64, _layer: String) {}
     }
 
@@ -1513,6 +1580,7 @@ mod tests {
         Finished,
         TurnMetrics(FfiTurnMetrics),
         ContextUsage(FfiContextUsageSnapshot),
+        Compaction(FfiCompactionEvent),
         Retry(u32, u64, String),
     }
 
@@ -1562,6 +1630,10 @@ mod tests {
 
         fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot) {
             let _ = self.sender.send(SessionEvent::ContextUsage(snapshot));
+        }
+
+        fn on_compaction(&self, event: FfiCompactionEvent) {
+            let _ = self.sender.send(SessionEvent::Compaction(event));
         }
 
         fn on_retry(&self, attempt: u32, delay_ms: u64, layer: String) {
@@ -2361,6 +2433,7 @@ mod tests {
                 .unwrap();
             id = Some(handle.conversation_id());
             let mut output = String::new();
+            let mut compactions = Vec::new();
             loop {
                 match receiver
                     .recv_timeout(std::time::Duration::from_secs(10))
@@ -2368,6 +2441,10 @@ mod tests {
                 {
                     SessionEvent::Finished => break,
                     SessionEvent::Delta(FfiDeltaKind::Text, text) => output.push_str(&text),
+                    SessionEvent::Compaction(event) => {
+                        assert!(output.is_empty());
+                        compactions.push(event);
+                    }
                     SessionEvent::Error(code, detail) => panic!("{code} {detail}"),
                     SessionEvent::TurnMetrics(metrics) if question == "新问题" => {
                         assert_eq!(metrics.model_calls, 2);
@@ -2380,10 +2457,20 @@ mod tests {
             }
             assert_eq!(output, answer);
             if question == "新问题" {
+                assert_eq!(compactions.len(), 3);
+                assert_eq!(compactions[0].phase, FfiCompactionPhase::Started);
+                assert_eq!(compactions[0].reason, FfiCompactionReason::Budget);
+                assert_eq!(compactions[0].context_size, Some(1_000));
+                assert_eq!(compactions[1].phase, FfiCompactionPhase::Progress);
+                assert_eq!(compactions[1].summary_chars, 4);
+                assert_eq!(compactions[2].phase, FfiCompactionPhase::Completed);
+                assert!(compactions[2].after_tokens.is_some());
                 let fact = runtime
                     .get_persisted_context_usage(handle.conversation_id())
                     .unwrap();
                 assert_eq!(fact.context_tokens, 150);
+            } else {
+                assert!(compactions.is_empty());
             }
         }
         let requests = server.join().unwrap();

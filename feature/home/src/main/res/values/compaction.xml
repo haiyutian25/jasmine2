@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compaction_running">正在压缩上下文</string>
+    <string name="compaction_retrying">正在重试压缩</string>
+    <string name="compaction_completed">上下文已压缩</string>
+    <string name="compaction_failed">上下文压缩失败</string>
+    <string name="compaction_cancelled">已停止压缩</string>
+    <plurals name="compaction_organizing">
+        <item quantity="other">正在整理 %1$d 条上下文消息</item>
+    </plurals>
+    <string name="compaction_progress">正在生成摘要 · %1$s</string>
+    <string name="compaction_retry">第 %1$d 次重试 · 正在重新生成摘要</string>
+    <string name="compaction_history_kept">原有聊天记录已保留</string>
+    <string name="compaction_summary_ready">摘要已生成</string>
+    <string name="compaction_saved">预计释放 %1$s</string>
+    <string name="compaction_increased">预计增加 %1$s</string>
+    <string name="compaction_unchanged">预计用量不变</string>
+    <string name="compaction_before">压缩前</string>
+    <string name="compaction_after">压缩后</string>
+    <plurals name="compaction_tokens">
+        <item quantity="other">%1$s tokens</item>
+    </plurals>
+    <string name="compaction_reason">触发原因</string>
+    <string name="compaction_budget">达到自动压缩阈值</string>
+    <string name="compaction_context_limit">模型报告输入超限</string>
+    <string name="compaction_post_turn">回合结束后自动整理</string>
+    <string name="compaction_window">上下文窗口</string>
+    <string name="compaction_messages">上下文消息</string>
+    <string name="compaction_message_count">%1$d 条</string>
+    <string name="compaction_message_change">%1$d → %2$d 条</string>
+    <string name="compaction_length">摘要长度</string>
+    <plurals name="compaction_characters">
+        <item quantity="other">%1$d 字</item>
+    </plurals>
+    <string name="compaction_retries">重试次数</string>
+    <string name="compaction_retry_count">%1$d 次</string>
+    <string name="compaction_note">用量为估算值。压缩只调整模型接收的上下文，完整聊天记录仍保留。</string>
+</resources>

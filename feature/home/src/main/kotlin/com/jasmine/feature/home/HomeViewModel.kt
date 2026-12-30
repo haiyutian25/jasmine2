@@ -197,6 +197,12 @@ internal class HomeViewModel @Inject constructor(
                         is ChatStreamEvent.ContextUsage -> {
                             dispatch(HomeMutation.ContextUsageUpdated(event.usage))
                         }
+                        is ChatStreamEvent.Compaction -> {
+                            finishReasoning(assistantId)
+                            dispatch(
+                                HomeMutation.ChatCompactionUpdated(assistantId, event.compaction, currentConversationId),
+                            )
+                        }
                         is ChatStreamEvent.Delta -> {
                             if (event.kind == ChatDeltaKind.REASONING) {
                                 if (reasoningMessageId != assistantId) {

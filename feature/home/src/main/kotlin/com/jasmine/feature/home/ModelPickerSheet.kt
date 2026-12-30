@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -119,7 +120,7 @@ internal fun ModelPickerSheetContent(
             ) {
                 if (models.isEmpty()) {
                     Text(
-                        text = "还没有模型服务商，请先到设置 → 模型配置添加",
+                        text = stringResource(R.string.settings_model_setup_hint),
                         color = mutedColor,
                         fontSize = 14.sp,
                         modifier = Modifier

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="compaction_running">Compacting context</string>
+    <string name="compaction_retrying">Retrying compaction</string>
+    <string name="compaction_completed">Context compacted</string>
+    <string name="compaction_failed">Compaction failed</string>
+    <string name="compaction_cancelled">Compaction stopped</string>
+    <plurals name="compaction_organizing">
+        <item quantity="one">Organizing %1$d message</item>
+        <item quantity="other">Organizing %1$d messages</item>
+    </plurals>
+    <string name="compaction_progress">Summarizing · %1$s</string>
+    <string name="compaction_retry">Retry %1$d · Regenerating summary</string>
+    <string name="compaction_history_kept">Chat history preserved</string>
+    <string name="compaction_summary_ready">Summary ready</string>
+    <string name="compaction_saved">About %1$s freed</string>
+    <string name="compaction_increased">About %1$s added</string>
+    <string name="compaction_unchanged">Estimated usage unchanged</string>
+    <string name="compaction_before">Before</string>
+    <string name="compaction_after">After</string>
+    <plurals name="compaction_tokens">
+        <item quantity="one">%1$s token</item>
+        <item quantity="other">%1$s tokens</item>
+    </plurals>
+    <string name="compaction_reason">Reason</string>
+    <string name="compaction_budget">Reached the compaction threshold</string>
+    <string name="compaction_context_limit">Input exceeded the model limit</string>
+    <string name="compaction_post_turn">Automatic cleanup after the reply</string>
+    <string name="compaction_window">Context window</string>
+    <string name="compaction_messages">Messages in context</string>
+    <string name="compaction_message_count">%1$d</string>
+    <string name="compaction_message_change">%1$d → %2$d</string>
+    <string name="compaction_length">Summary length</string>
+    <plurals name="compaction_characters">
+        <item quantity="one">%1$d character</item>
+        <item quantity="other">%1$d characters</item>
+    </plurals>
+    <string name="compaction_retries">Retries</string>
+    <string name="compaction_retry_count">%1$d</string>
+    <string name="compaction_note">Usage is estimated. Compaction only changes what the model receives. Your full chat history is preserved.</string>
+</resources>

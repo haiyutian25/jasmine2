@@ -113,7 +113,7 @@ internal fun ChatContextSheetContent(
                 .padding(bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("上下文", color = sub, fontSize = 13.sp)
+            Text(if (usage?.isEstimated == true) "压缩后上下文（估算）" else "上下文", color = sub, fontSize = 13.sp)
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = formatCompactTokens(totalTokens),
@@ -142,6 +142,20 @@ internal fun ChatContextSheetContent(
             )
         }
 
+        if (usage?.isEstimated == true) {
+            if (percent != null) {
+                Box(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(line)) {
+                    Box(Modifier.fillMaxWidth(percent / 100f).height(10.dp).background(colorScheme.primary))
+                }
+            }
+            Text(
+                "收到模型用量后将更新分类明细",
+                color = sub,
+                fontSize = 13.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp),
+            )
+            return@Column
+        }
         // 分类占比条：每段宽度 = 分类 token / 上下文容量（与原型 meter 一致）
         Canvas(
             modifier = Modifier
