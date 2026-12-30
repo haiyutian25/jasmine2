@@ -953,7 +953,7 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_context_usage(`ptr`: Long,`snapshot`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
-    external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_compaction(`ptr`: Long,`event`: RustBuffer.ByValue,uniffi_out_err: Pointer,
+    external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_compaction(`ptr`: Long,`event`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_agent_ffi_fn_method_ffisessionlistener_on_retry(`ptr`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
@@ -1859,7 +1859,7 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
         }
         return uniffiRustCall() { status ->
             UniffiLib.uniffi_agent_ffi_fn_clone_agentruntime(handle, status).also {
-                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things.
+                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things. 
                 // However, the `java_8_compatible` flag is set, so we can't use `reachabilityFence`.
                 // Mutate a volatile variable instead, which achieves the same thing at the cost of some performance
                 reachabilityFenceWorkaround = !reachabilityFenceWorkaround
@@ -2369,7 +2369,7 @@ public interface FfiSessionListener {
     fun `onContextUsage`(`snapshot`: FfiContextUsageSnapshot)
     
     fun `onCompaction`(`event`: FfiCompactionEvent)
-
+    
     /**
      * 发生一次重试（`layer` 为 `request` / `stream`）。
      */
@@ -2484,7 +2484,7 @@ open class FfiSessionListenerImpl: Disposable, AutoCloseable, FfiSessionListener
         }
         return uniffiRustCall() { status ->
             UniffiLib.uniffi_agent_ffi_fn_clone_ffisessionlistener(handle, status).also {
-                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things.
+                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things. 
                 // However, the `java_8_compatible` flag is set, so we can't use `reachabilityFence`.
                 // Mutate a volatile variable instead, which achieves the same thing at the cost of some performance
                 reachabilityFenceWorkaround = !reachabilityFenceWorkaround
@@ -2594,17 +2594,17 @@ open class FfiSessionListenerImpl: Disposable, AutoCloseable, FfiSessionListener
     
 
     override fun `onCompaction`(`event`: FfiCompactionEvent)
-        =
+        = 
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_agent_ffi_fn_method_ffisessionlistener_on_compaction(
         it,
-
+        
         FfiConverterTypeFfiCompactionEvent.lower(`event`),_status)
 }
     }
-
-
+    
+    
 
     
     /**
@@ -3047,7 +3047,7 @@ open class SessionHandle: Disposable, AutoCloseable, SessionHandleInterface
         }
         return uniffiRustCall() { status ->
             UniffiLib.uniffi_agent_ffi_fn_clone_sessionhandle(handle, status).also {
-                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things.
+                // We want to ensure this object isn't finalized while `handle` is "in-flight" to the Rust side of things. 
                 // However, the `java_8_compatible` flag is set, so we can't use `reachabilityFence`.
                 // Mutate a volatile variable instead, which achieves the same thing at the cost of some performance
                 reachabilityFenceWorkaround = !reachabilityFenceWorkaround
@@ -3234,31 +3234,33 @@ public object FfiConverterTypeAssemblyPreview: FfiConverterRustBuffer<AssemblyPr
 
 data class FfiCompactionEvent (
     var `id`: kotlin.Long
-    ,
+    , 
     var `phase`: FfiCompactionPhase
-    ,
+    , 
     var `reason`: FfiCompactionReason
-    ,
+    , 
     var `beforeTokens`: kotlin.Long
-    ,
+    , 
     var `afterTokens`: kotlin.Long?
-    ,
+    , 
     var `contextSize`: kotlin.Long?
-    ,
+    , 
     var `beforeMessages`: kotlin.Int
-    ,
+    , 
     var `afterMessages`: kotlin.Int?
-    ,
+    , 
     var `summaryChars`: kotlin.Int
-    ,
+    , 
+    var `summary`: kotlin.String?
+    , 
     var `retries`: kotlin.Int
-
+    
 ){
+    
 
+    
 
-
-
-
+    
     companion object
 }
 
@@ -3277,6 +3279,7 @@ public object FfiConverterTypeFfiCompactionEvent: FfiConverterRustBuffer<FfiComp
             FfiConverterInt.read(buf),
             FfiConverterOptionalInt.read(buf),
             FfiConverterInt.read(buf),
+            FfiConverterOptionalString.read(buf),
             FfiConverterInt.read(buf),
         )
     }
@@ -3291,6 +3294,7 @@ public object FfiConverterTypeFfiCompactionEvent: FfiConverterRustBuffer<FfiComp
             FfiConverterInt.allocationSize(value.`beforeMessages`) +
             FfiConverterOptionalInt.allocationSize(value.`afterMessages`) +
             FfiConverterInt.allocationSize(value.`summaryChars`) +
+            FfiConverterOptionalString.allocationSize(value.`summary`) +
             FfiConverterInt.allocationSize(value.`retries`)
     )
 
@@ -3304,6 +3308,7 @@ public object FfiConverterTypeFfiCompactionEvent: FfiConverterRustBuffer<FfiComp
             FfiConverterInt.write(value.`beforeMessages`, buf)
             FfiConverterOptionalInt.write(value.`afterMessages`, buf)
             FfiConverterInt.write(value.`summaryChars`, buf)
+            FfiConverterOptionalString.write(value.`summary`, buf)
             FfiConverterInt.write(value.`retries`, buf)
     }
 }
@@ -3630,11 +3635,11 @@ data class FfiMessage (
     var `toolCalls`: List<FfiToolCall>
     , 
     var `toolCallId`: kotlin.String?
-    ,
+    , 
     var `toolIsError`: kotlin.Boolean?
-    ,
+    , 
     var `toolTruncated`: kotlin.Boolean?
-    ,
+    , 
     var `reasoningContent`: kotlin.String?
     
 ){
@@ -4463,7 +4468,7 @@ public object FfiConverterTypeAgentFfiError : FfiConverterRustBuffer<AgentFfiExc
 
 
 enum class FfiCompactionPhase {
-
+    
     STARTED,
     PROGRESS,
     RETRYING,
@@ -4471,7 +4476,7 @@ enum class FfiCompactionPhase {
     FAILED,
     CANCELLED;
 
-
+    
 
 
     companion object
@@ -4501,12 +4506,12 @@ public object FfiConverterTypeFfiCompactionPhase: FfiConverterRustBuffer<FfiComp
 
 
 enum class FfiCompactionReason {
-
+    
     BUDGET,
     CONTEXT_LIMIT,
     POST_TURN;
 
-
+    
 
 
     companion object

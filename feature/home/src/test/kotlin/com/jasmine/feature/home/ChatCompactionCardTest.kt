@@ -59,6 +59,7 @@ class ChatCompactionCardTest {
                 afterTokens = 24_000,
                 afterMessages = 18,
                 summaryChars = 512,
+                summary = "近 7 天新增用户较上周增长 18.6%。",
             )
         }
         compose.onNodeWithText("已压缩上下文").assertIsDisplayed()
@@ -67,9 +68,8 @@ class ChatCompactionCardTest {
         compose.onNodeWithText("对话摘要").assertDoesNotExist()
         compose.onNodeWithText("已压缩上下文").performClick()
         compose.onNodeWithText("对话摘要").assertIsDisplayed()
-        compose.onNodeWithText("触发原因：达到自动压缩阈值").assertIsDisplayed()
-        compose.onNodeWithText("上下文消息：86 → 18 条").assertIsDisplayed()
-        compose.onNodeWithText("摘要长度：512 字").assertIsDisplayed()
+        compose.onNodeWithText("近 7 天新增用户较上周增长 18.6%。").assertIsDisplayed()
+        compose.onNodeWithText("摘要长度：512 字").assertDoesNotExist()
         compose.onNodeWithText("已压缩上下文").performClick()
         compose.onNodeWithText("对话摘要").assertDoesNotExist()
     }
@@ -98,7 +98,6 @@ class ChatCompactionCardTest {
         compose.onNodeWithText("0.9s").assertIsDisplayed()
         compose.onNodeWithText("上下文压缩失败").performClick()
         compose.onNodeWithText("原有聊天记录已保留").assertIsDisplayed()
-        compose.onNodeWithText("触发原因：模型报告输入超限").assertIsDisplayed()
     }
 
     @Test

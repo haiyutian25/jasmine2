@@ -26,6 +26,7 @@ class CompactionTest {
                 beforeMessages = 82,
                 afterMessages = if (complete) 14 else null,
                 summaryChars = 138,
+                summary = if (complete) "对话摘要正文" else null,
                 retries = 1,
             )
             val codec = FfiConverterTypeFfiCompactionEvent
@@ -43,6 +44,7 @@ class CompactionTest {
                     beforeMessages = 82,
                     afterMessages = event.afterMessages,
                     summaryChars = 138,
+                    summary = if (complete) "对话摘要正文" else null,
                     retries = 1,
                 ),
                 actual,

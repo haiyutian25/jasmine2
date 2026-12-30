@@ -29,5 +29,6 @@ internal fun FfiCompactionEvent.toDomain(): ChatCompaction = ChatCompaction(
     beforeMessages = beforeMessages,
     afterMessages = afterMessages,
     summaryChars = summaryChars,
+    summary = summary,
     retries = retries,
 )

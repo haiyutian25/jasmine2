@@ -135,12 +135,13 @@ struct CompactionSink<'a> {
 impl CompactionSink<'_> {
     fn emit(&mut self, phase: CompactionPhase) {
         self.event.phase = phase;
-        self.listener.on_compaction(self.event);
+        self.listener.on_compaction(self.event.clone());
     }
 
     fn retry(&mut self) {
         self.event.retries = self.event.retries.saturating_add(1);
         self.event.summary_chars = 0;
+        self.event.summary = None;
         self.last_progress = None;
         self.emit(CompactionPhase::Retrying);
     }
@@ -985,6 +986,7 @@ impl Session<'_> {
                 before_messages: messages.len() - 1,
                 after_messages: None,
                 summary_chars: 0,
+                summary: None,
                 retries: 0,
             },
         };
@@ -1001,6 +1003,7 @@ impl Session<'_> {
             }
         };
         sink.event.summary_chars = suffix.chars().count();
+        sink.event.summary = Some(suffix.clone());
         let summary = format_summary_text(&suffix);
         let compacted = build_compacted_history(&messages[1..end], &summary);
         messages.splice(1..end, compacted);
@@ -2360,7 +2363,9 @@ mod tests {
         assert_eq!(events[0].phase, CompactionPhase::Started);
         assert_eq!(events[1].phase, CompactionPhase::Progress);
         assert_eq!(events[1].summary_chars, 5);
+        assert!(events[1].summary.is_none());
         assert_eq!(events[2].phase, CompactionPhase::Completed);
+        assert_eq!(events[2].summary.as_deref(), Some("上一轮摘要"));
         assert!(
             events
                 .iter()
@@ -2426,7 +2431,19 @@ mod tests {
         let events = listener.compactions.lock().unwrap();
         assert_eq!(events[1].phase, CompactionPhase::Retrying);
         assert_eq!(events[1].summary_chars, 0);
+        assert!(events[1].summary.is_none());
         assert_eq!(events.last().unwrap().retries, 1);
+        let completed = events
+            .iter()
+            .find(|event| event.phase == CompactionPhase::Completed)
+            .unwrap();
+        assert_eq!(completed.summary.as_deref(), Some("压缩摘要"));
+        assert!(
+            events
+                .iter()
+                .filter(|event| event.phase != CompactionPhase::Completed)
+                .all(|event| event.summary.is_none())
+        );
         assert!(events.iter().all(|e| e.id == 1));
         let requests = provider.requests();
         assert_eq!(requests.len(), 3);

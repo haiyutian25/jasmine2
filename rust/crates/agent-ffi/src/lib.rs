@@ -288,6 +288,7 @@ pub struct FfiCompactionEvent {
     pub before_messages: i32,
     pub after_messages: Option<i32>,
     pub summary_chars: i32,
+    pub summary: Option<String>,
     pub retries: i32,
 }
 
@@ -315,6 +316,7 @@ impl From<CompactionEvent> for FfiCompactionEvent {
             before_messages: count(event.before_messages),
             after_messages: event.after_messages.map(count),
             summary_chars: count(event.summary_chars),
+            summary: event.summary,
             retries: i32::try_from(event.retries).unwrap_or(i32::MAX),
         }
     }
@@ -2464,6 +2466,7 @@ mod tests {
                 assert_eq!(compactions[1].phase, FfiCompactionPhase::Progress);
                 assert_eq!(compactions[1].summary_chars, 4);
                 assert_eq!(compactions[2].phase, FfiCompactionPhase::Completed);
+                assert_eq!(compactions[2].summary.as_deref(), Some("交接摘要"));
                 assert!(compactions[2].after_tokens.is_some());
                 let fact = runtime
                     .get_persisted_context_usage(handle.conversation_id())

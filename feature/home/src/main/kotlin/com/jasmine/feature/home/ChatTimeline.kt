@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.sp
 import com.composables.icons.lucide.R as LucideR
 import com.jasmine.domain.model.ChatCompaction
 import com.jasmine.domain.model.ChatCompactionPhase
-import com.jasmine.domain.model.ChatCompactionReason
 import kotlin.math.roundToInt
 import java.util.Locale
 
@@ -352,7 +351,7 @@ internal fun ChatCompactionEventRow(
 ) {
     val event = card.snapshot
     val running = card.isRunning
-    val canExpand = event.beforeMessages > 0 || event.summaryChars > 0 ||
+    val canExpand = !event.summary.isNullOrBlank() || event.beforeMessages > 0 ||
         event.afterTokens != null || event.retries > 0
     var manual by remember { mutableStateOf<Boolean?>(null) }
     val expanded = canExpand && (manual ?: false)
@@ -480,53 +479,23 @@ private fun CompactTrack(palette: ChatEventPalette) {
 
 @Composable
 private fun CompactionSummaryDetail(event: ChatCompaction, palette: ChatEventPalette) {
-    val lines = buildList {
-        add("触发原因：${compactionReasonText(event.reason)}")
-        val after = event.afterTokens
-        if (after != null) {
-            add(
-                "上下文用量：${formatCompactTokens(event.beforeTokens)} → " +
-                    "${formatCompactTokens(after)} tokens",
-            )
-        } else {
-            add("压缩前上下文：${formatCompactTokens(event.beforeTokens)} tokens")
-        }
-        if (event.beforeMessages > 0) {
-            val messages = event.afterMessages?.let { "${event.beforeMessages} → $it 条" } ?: "${event.beforeMessages} 条"
-            add("上下文消息：$messages")
-        }
-        if (event.summaryChars > 0) add("摘要长度：${event.summaryChars} 字")
-        if (event.retries > 0) add("重试次数：${event.retries} 次")
-        if (event.phase == ChatCompactionPhase.FAILED || event.phase == ChatCompactionPhase.CANCELLED) {
-            add("原有聊天记录已保留")
-        }
+    val summary = event.summary?.trim().orEmpty()
+    val content = when {
+        summary.isNotEmpty() -> summary
+        event.phase == ChatCompactionPhase.FAILED || event.phase == ChatCompactionPhase.CANCELLED ->
+            "原有聊天记录已保留"
+        else -> "暂无摘要内容"
     }
     SelectionPanel(palette) {
         Text("对话摘要", color = palette.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Column(
-            modifier = Modifier.padding(start = 4.dp, top = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            lines.forEach { line ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("•", color = palette.ink, fontSize = 13.sp, lineHeight = 22.sp)
-                    Text(
-                        text = line,
-                        modifier = Modifier.weight(1f),
-                        color = palette.ink,
-                        fontSize = 13.sp,
-                        lineHeight = 22.sp,
-                    )
-                }
-            }
-        }
+        Text(
+            text = content,
+            modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+            color = palette.ink,
+            fontSize = 13.sp,
+            lineHeight = 22.sp,
+        )
     }
-}
-
-private fun compactionReasonText(reason: ChatCompactionReason): String = when (reason) {
-    ChatCompactionReason.BUDGET -> "达到自动压缩阈值"
-    ChatCompactionReason.CONTEXT_LIMIT -> "模型报告输入超限"
-    ChatCompactionReason.POST_TURN -> "回合结束后自动整理"
 }
 
 @Composable

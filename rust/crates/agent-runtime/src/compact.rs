@@ -26,8 +26,8 @@ pub enum CompactionPhase {
 }
 
 /// 同一回合按 id 更新。窗口用量包含工具和待处理输入，消息数不含 system。
-/// 只上报摘要字符数，摘要和压缩提示词不进入聊天流。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 进度事件只上报摘要字符数，完成事件附带实际摘要正文，摘要不进入聊天流。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompactionEvent {
     pub id: i64,
     pub reason: CompactionReason,
@@ -38,6 +38,7 @@ pub struct CompactionEvent {
     pub before_messages: usize,
     pub after_messages: Option<usize>,
     pub summary_chars: usize,
+    pub summary: Option<String>,
     pub retries: u32,
 }
 

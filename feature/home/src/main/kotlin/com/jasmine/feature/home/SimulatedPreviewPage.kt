@@ -119,6 +119,7 @@ private fun previewMessage(step: Int): ChatMessageUi {
         beforeMessages = 6,
         afterMessages = if (compactDone) 3 else null,
         summaryChars = if (compactDone) 512 else 0,
+        summary = if (compactDone) previewCompactionSummary else null,
     )
     val tools = buildList {
         if (step >= 2) {
@@ -272,6 +273,9 @@ private val previewWebOutput = """
       ]
     }
 """.trim()
+
+private const val previewCompactionSummary = "近 7 天新增用户较上周增长 18.6%，6 月 19 日单日新增 2,214 人为峰值。\n" +
+    "已整理用户增长简报，并生成趋势图供继续查看。"
 
 private const val previewAnswer = "近 7 天新增用户 **12,345** 人，较上周增长 **18.6%**。" +
     "6 月 19 日新增最多，达到 **2,214** 人。完整简报和趋势图已生成，可在对话中继续查看。"

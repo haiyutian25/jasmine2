@@ -46,6 +46,8 @@ data class ChatCompaction(
     val beforeMessages: Int = 0,
     val afterMessages: Int? = null,
     val summaryChars: Int = 0,
+    /** 压缩完成时模型生成的摘要正文；进行中、失败、取消或重试前为 null。 */
+    val summary: String? = null,
     val retries: Int = 0,
 )
 
