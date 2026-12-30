@@ -49,10 +49,31 @@ Gemini 允许省略调用 ID，运行时收齐响应后为缺失项生成 ID，�
 
 `FfiMessage` 增加可空的 `reasoningContent`、`toolIsError` 和 `toolTruncated`，由 Android 分别映射到 `ChatTurn.reasoning`、`ChatToolRecord.isError` 和 `ChatToolRecord.truncated`。旧记录缺少标志时从工具结果的顶层错误字段与截断提示恢复。历史思考默认折叠，不显示未经记录的耗时。
 
+## 上下文预算与自动压缩
+
+### 窗口和用量
+
+Rust 从模型配置的上下文档位或 `maxInputTokens` 解析窗口，宿主可用 `RuntimeConfig.context_window_tokens` 覆盖。计算规则参照 codex-rs 的 `core/src/session/context_window.rs` 和 `ModelInfo::auto_compact_token_limit`。
+
+- 默认按整个活跃上下文计数，自动压缩阈值取模型窗口的 90% 和显式正值 `auto_compact_token_limit` 中较小者。两者都缺失时，运行时只响应供应商上报的超限错误。
+- `ContextBudgetPolicy` 默认预留 5% 余量。可用窗口上限独立于自动压缩阈值，任一达到即触发。剩余预算取两个上限各自剩余量的较小者，最低为零。
+- Rust 可选 `BodyAfterPrefix`，只对窗口首次输入后的增量使用显式压缩阈值，仍检查整个可用窗口。`post_turn_compact_threshold_percent` 默认为 0。启用后，回合结束时也检查可用窗口的占用比例，摘要失败仍保留已完成的回答。
+- 预算采用最近一次上报的输入与输出 token 之和，另加之后未覆盖的消息。缺少上报时，按模型可见内容估算，包括系统提示、工具定义、历史消息、工具调用和结果，每 4 个 UTF-8 字节约为 1 token。聊天页用量统计沿用供应商的输入 token，摘要调用计入回合总用量。
+
+### 压缩时机和恢复
+
+正式请求前检查已有上下文与新输入的预计用量。首条输入没有旧历史可压缩。回合开始时只对旧历史生成摘要，新问题原样放在摘要之后。执行工具后，运行时在整组调用与结果提交后再次检查预算。
+
+供应商返回上下文超限时，若有可压缩的历史、尚未向用户输出正文或思考且本次模型步骤尚未压缩，运行时压缩并重试一次。仍超限时返回 `E_MODEL_CONTEXT_LIMIT`。该限制只防止同一步骤重复压缩，不限制工具轮数。
+
+摘要请求沿用当前模型和系统指令，不携带工具定义。运行时在历史末尾追加 [Codex 摘要提示词](../../rust/crates/agent-runtime/templates/compact/prompt.md)，摘要流只在内部消费。摘要请求超限时，依次从请求中移除最旧消息，工具调用和配对结果一起移除。没有更多历史可移除时返回错误。取消、空摘要或摘要请求失败均不会替换原始记录。
+
+压缩成功后，模型上下文保留最近约 20,000 token 的用户原文，跳过旧摘要。边界消息按 UTF-8 字符边界保留首尾，中间插入 `…N tokens truncated…`。运行时把[交接前缀](../../rust/crates/agent-runtime/templates/compact/summary_prefix.md)、换行和新摘要组成一条 user 消息。模板和移植代码的许可见 [Codex 声明](../../data/src/main/assets/third_party/codex/NOTICE)。
+
+`HistorySink.on_compacted` 立即合并回合检查点，并在同一会话文件的 `compacted` 字段记录替换内容、已覆盖的历史范围和新窗口的用量起点。聊天页继续读取完整的 `messages`，列表标题和消息数不受摘要影响。重开会话时，模型只读取替换内容和之后追加的消息。旧版文件缺少上述字段时按完整历史恢复。
+
 ## 兼容与验证
 
 从 v2 迁移时，从 [循环清单](../../rust/crates/loops/loop-react/module.toml) 删除 `max_model_calls`、`max_tool_rounds` 和 `max_tool_output_tokens`，重新构建内嵌产物。UniFFI 的 `AssemblyPreview` 移除了 `maxModelCalls` 和 `maxToolRounds`。arm64-v8a、x86_64 原生库与生成的 Kotlin 绑定需要一起发布。为兼容 API 26 和 27，绑定使用 UniFFI 的 Java 8 兼容模式，避免直接调用高版本系统才提供的引用管理 API。
-
-每次模型请求借用现有历史和工具切片。运行时保留完整有效历史，不增加上下文预算或压缩。每轮指标记录供应商返回的输入 token 数、模型耗时、工具数量和等待时间。分类用量按实际请求中的系统消息、工具定义与输入历史计算。
 
 在 `rust/` 运行 `cargo test --workspace --locked` 验证策略、调度、历史和本地模拟 HTTP 请求。Android 构建与绑定生成见 [README](../../README.md)。

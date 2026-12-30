@@ -33,6 +33,25 @@ pub struct ContextUsageFact {
     pub timestamp: u64,
     pub context_tokens: i64,
     pub usage_by_category: UsageByCategory,
+    /// 展示沿用 prompt_tokens，预算单独记录已覆盖的输入和输出。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<ContextBudgetSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBudgetSnapshot {
+    pub active_tokens: i64,
+    pub prefill_input_tokens: Option<i64>,
+    pub message_count: usize,
+}
+
+/// 完整记录中 [0, through) 对应的模型上下文。后续消息只写一次。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct CompactedContext {
+    through: usize,
+    replacement: Vec<Message>,
+    usage_start: usize,
 }
 
 /// 完整的会话记录。
@@ -45,6 +64,26 @@ pub struct Conversation<M = Vec<Message>> {
     pub messages: M,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_usage: Vec<ContextUsageFact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compacted: Option<CompactedContext>,
+}
+
+impl Conversation {
+    /// 压缩前的统计保留以便审计，但不再反映当前窗口。
+    pub fn current_usage(&self) -> Option<&ContextUsageFact> {
+        let start = self.compacted.as_ref().map_or(0, |c| c.usage_start);
+        self.context_usage.get(start..)?.last()
+    }
+
+    pub fn into_active_messages(self) -> Vec<Message> {
+        let Some(mut context) = self.compacted else {
+            return self.messages;
+        };
+        context
+            .replacement
+            .extend(self.messages.into_iter().skip(context.through));
+        context.replacement
+    }
 }
 
 // 摘要只作可重建缓存。文件大小和修改时间用于发现崩溃后未同步的索引项。
@@ -91,6 +130,7 @@ struct StoreState {
 pub struct Turn {
     id: String,
     generation: u64,
+    pub initial_budget: Option<ContextBudgetSnapshot>,
 }
 
 // 代次与基线通过同一把存储锁更新。哈希只用于内存中的前缀比较，不依赖跨版本稳定性。
@@ -98,22 +138,39 @@ pub struct Turn {
 struct TurnBase {
     generation: u64,
     count: usize,
+    transcript_count: usize,
+    visible_count: u32,
+    compacted: bool,
     hash: u64,
     updated_at_ms: u64,
 }
 
 impl TurnBase {
-    fn prefix_hash(messages: &[Message]) -> u64 {
+    fn prefix_hash<'a>(messages: impl IntoIterator<Item = &'a Message>) -> u64 {
         let mut hash = DefaultHasher::new();
-        messages.hash(&mut hash);
+        for message in messages {
+            message.hash(&mut hash);
+        }
         hash.finish()
     }
 
-    fn new(generation: u64, messages: &[Message], updated_at_ms: u64) -> Self {
+    fn new(
+        generation: u64,
+        messages: &[Message],
+        updated_at_ms: u64,
+        compacted: Option<&CompactedContext>,
+    ) -> Self {
+        let (prefix, tail) = match compacted {
+            Some(c) => (c.replacement.as_slice(), &messages[c.through..]),
+            None => (&[][..], messages),
+        };
         Self {
             generation,
-            count: messages.len(),
-            hash: Self::prefix_hash(messages),
+            count: prefix.len() + tail.len(),
+            transcript_count: messages.len(),
+            visible_count: display_message_count(messages),
+            compacted: compacted.is_some(),
+            hash: Self::prefix_hash(prefix.iter().chain(tail)),
             updated_at_ms,
         }
     }
@@ -137,6 +194,10 @@ struct Checkpoint<M = Vec<Message>> {
 }
 
 impl Turn {
+    pub fn conversation_id(&self) -> &str {
+        &self.id
+    }
+
     fn check<'a>(&self, state: &'a StoreState) -> Result<&'a TurnBase, String> {
         state
             .turns
@@ -190,6 +251,7 @@ impl ConversationStore {
             updated_at_ms: now,
             messages: Vec::new(),
             context_usage: Vec::new(),
+            compacted: None,
         }
     }
 
@@ -284,29 +346,65 @@ impl ConversationStore {
             return None;
         }
         let mut state = self.lock();
-        let (messages, updated_at_ms) = if state.pending.contains_key(id) {
-            (Vec::new(), 0)
+        let generation = self.counter.fetch_add(1, Ordering::SeqCst);
+        let (base, messages, initial_budget) = if state.pending.contains_key(id) {
+            (TurnBase::new(generation, &[], 0, None), Vec::new(), None)
         } else {
             let path = self.path_for(id);
             let conversation = read_conversation_file(&path).filter(|c| c.id == id)?;
             if path.with_extension("turn").exists() {
-                // Recover a checkpoint left by interruption before allocating the next generation.
                 self.write_locked(&mut state, &conversation).ok()?;
             }
-            (conversation.messages, conversation.updated_at_ms)
+            let base = TurnBase::new(
+                generation,
+                &conversation.messages,
+                conversation.updated_at_ms,
+                conversation.compacted.as_ref(),
+            );
+            let budget = conversation.current_usage().and_then(|fact| {
+                if let Some(budget) = fact.budget {
+                    // 中断可能留下新输入或工具结果，旧的统计不能覆盖这些消息。
+                    return (budget.message_count <= base.count).then_some(budget);
+                }
+                // 旧文件只有 prompt_tokens。
+                (fact.context_tokens > 0).then_some(ContextBudgetSnapshot {
+                    active_tokens: fact.context_tokens,
+                    prefill_input_tokens: None,
+                    message_count: base.count.saturating_sub(usize::from(
+                        conversation
+                            .messages
+                            .last()
+                            .is_some_and(|m| m.role == Role::Assistant),
+                    )),
+                })
+            });
+            (base, conversation.into_active_messages(), budget)
         };
-        let generation = self.counter.fetch_add(1, Ordering::SeqCst);
-        state.turns.insert(
-            id.to_owned(),
-            TurnBase::new(generation, &messages, updated_at_ms),
-        );
+        state.turns.insert(id.to_owned(), base);
         Some((
             Turn {
                 id: id.to_owned(),
                 generation,
+                initial_budget,
             },
             messages,
         ))
+    }
+
+    /// 最近一次完整提交已写入用户消息或工具组。原子合并检查点并仅替换模型视图。
+    pub fn save_compaction(&self, turn: &Turn, replacement: &[Message]) -> Result<(), String> {
+        let mut state = self.lock();
+        turn.check(&state)?;
+        let mut stored = read_conversation_file(&self.path_for(&turn.id))
+            .filter(|c| c.id == turn.id)
+            .ok_or_else(|| "压缩前的会话记录无法读取".to_string())?;
+        stored.compacted = Some(CompactedContext {
+            through: stored.messages.len(),
+            replacement: replacement.to_vec(),
+            usage_start: stored.context_usage.len(),
+        });
+        stored.updated_at_ms = now_millis().max(stored.updated_at_ms.saturating_add(1));
+        self.write_locked(&mut state, &stored)
     }
 
     /// 运行时只提交已配对的工具组。序列化时借用快照，避免每次落盘深拷贝全部消息。
@@ -314,6 +412,9 @@ impl ConversationStore {
         let mut state = self.lock();
         let base = turn.check(&state)?;
         if !base.matches_prefix(messages) {
+            if base.compacted {
+                return Err("模型上下文与压缩检查点不一致，已保留完整会话记录".to_string());
+            }
             return self.save_locked(&mut state, &turn.id, messages).map(|_| ());
         }
         let path = self.path_for(&turn.id);
@@ -321,11 +422,14 @@ impl ConversationStore {
             return Err("会话文件已不存在".into());
         }
         let checkpoint = Checkpoint {
-            base_count: base.count,
+            base_count: base.transcript_count,
             base_updated_at_ms: Some(base.updated_at_ms),
             updated_at_ms: now_millis().max(base.updated_at_ms.saturating_add(1)),
             messages: &messages[base.count..],
         };
+        let visible_count = base
+            .visible_count
+            .saturating_add(display_message_count(checkpoint.messages));
         let encoded = serde_json::to_vec(&checkpoint).map_err(|e| e.to_string())?;
         write_atomic(&path.with_extension("turn"), &encoded)
             .map_err(|e| format!("写入回合检查点失败：{e}"))?;
@@ -334,7 +438,7 @@ impl ConversationStore {
         if let Some(index) = &mut state.index {
             if let Some(entry) = index.get_mut(&turn.id) {
                 entry.summary.updated_at_ms = checkpoint.updated_at_ms;
-                entry.summary.message_count = display_message_count(messages);
+                entry.summary.message_count = visible_count;
             } else {
                 state.index = None;
             }
@@ -400,6 +504,7 @@ impl ConversationStore {
             updated_at_ms,
             messages,
             context_usage,
+            compacted: None,
         };
         self.write_locked(state, &conversation)?;
         state.pending.remove(id);
@@ -418,6 +523,7 @@ impl ConversationStore {
                 base.generation,
                 conversation.messages.as_ref(),
                 conversation.updated_at_ms,
+                conversation.compacted.as_ref(),
             );
         }
         let _ = fs::remove_file(path.with_extension("turn"));
@@ -554,6 +660,13 @@ fn read_conversation_file(path: &Path) -> Option<Conversation> {
     let raw = fs::read(path).ok()?;
     let mut stored: Conversation = serde_json::from_slice(&raw).ok()?;
     agent_protocol::message::repair_tool_history(&mut stored.messages);
+    if stored
+        .compacted
+        .as_ref()
+        .is_some_and(|c| c.through > stored.messages.len())
+    {
+        return None;
+    }
     match fs::read(path.with_extension("turn")) {
         Ok(raw) => {
             let checkpoint: Checkpoint = serde_json::from_slice(&raw).ok()?;
@@ -756,6 +869,7 @@ mod tests {
             parent_id: None,
             timestamp: 10,
             context_tokens: 120,
+            budget: None,
             usage_by_category: UsageByCategory {
                 system_prompt: 10,
                 conversation: 50,
@@ -790,6 +904,67 @@ mod tests {
             leftovers.is_empty(),
             "原子写入后不得残留临时文件：{leftovers:?}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compacted_window_and_transcript_survive_checkpoints_and_restart() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let mut transcript = vec![Message::user("首条"), Message::assistant("旧回答")];
+        store.save_messages(&id, transcript.clone()).unwrap();
+        let mut fact = ContextUsageFact {
+            id: "usage".into(),
+            parent_id: None,
+            timestamp: 1,
+            context_tokens: 901,
+            usage_by_category: UsageByCategory::default(),
+            budget: Some(ContextBudgetSnapshot {
+                active_tokens: 980,
+                prefill_input_tokens: Some(901),
+                message_count: 2,
+            }),
+        };
+        store.append_context_usage(&id, fact.clone()).unwrap();
+        let (turn, _) = store.begin_turn(&id).unwrap();
+        assert_eq!(turn.initial_budget, fact.budget);
+        let prompt = Message::user("新问题");
+        transcript.push(prompt.clone());
+        store.save_turn_snapshot(&turn, &transcript).unwrap();
+        let mut active = vec![Message::user("摘要一"), prompt];
+        store.save_compaction(&turn, &active).unwrap();
+        assert!(store.load(&id).unwrap().current_usage().is_none());
+        assert_eq!(store.list()[0].title, "首条");
+        assert_eq!(store.list()[0].message_count, 3);
+        let answer = Message::assistant("新回答");
+        transcript.push(answer.clone());
+        active.push(answer);
+        store.save_turn_snapshot(&turn, &active).unwrap();
+        assert_eq!(store.list()[0].message_count, 4);
+        drop(store);
+
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        assert_eq!(store.load(&id).unwrap().messages, transcript);
+        let (resumed, loaded) = store.begin_turn(&id).unwrap();
+        assert_eq!(loaded, active);
+        assert!(resumed.initial_budget.is_none());
+        assert!(store.save_compaction(&turn, &loaded).is_err());
+        let newer = vec![Message::user("摘要二")];
+        store.save_compaction(&resumed, &newer).unwrap();
+        assert_eq!(store.load(&id).unwrap().messages, transcript);
+        fact.budget.as_mut().unwrap().message_count = 1;
+        store.append_turn_usage(&resumed, fact.clone()).unwrap();
+        let (last, mut loaded) = store.begin_turn(&id).unwrap();
+        assert_eq!(last.initial_budget, fact.budget);
+        assert_eq!(loaded, newer);
+        loaded.push(Message::user("中断前"));
+        store.save_turn_snapshot(&last, &loaded).unwrap();
+        let (next, restored) = store.begin_turn(&id).unwrap();
+        assert_eq!(restored, loaded);
+        assert_eq!(next.initial_budget, fact.budget);
+        assert!(store.delete(&id));
+        assert!(store.save_compaction(&next, &loaded).is_err());
         let _ = fs::remove_dir_all(dir);
     }
 

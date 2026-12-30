@@ -405,6 +405,7 @@ impl TurnObserver for FfiObserver {
 struct FfiHistorySink {
     store: Arc<ConversationStore>,
     turn: agent_history::Turn,
+    usage_cache: Arc<Mutex<UsageCache>>,
     save_error: Mutex<Option<String>>,
 }
 
@@ -415,26 +416,38 @@ impl FfiHistorySink {
             .unwrap_or_else(|error| error.into_inner())
             .take()
     }
-}
 
-impl HistorySink for FfiHistorySink {
-    fn on_messages(&self, messages: &[agent_protocol::Message]) {
+    fn save(&self, messages: &[agent_protocol::Message], compacted: bool) {
         let persisted = match messages.split_first() {
             Some((first, rest)) if first.role == agent_protocol::Role::System => rest,
             _ => messages,
         };
-        if persisted.is_empty() {
+        let mut error = self.save_error.lock().unwrap_or_else(|e| e.into_inner());
+        // 压缩前后基线不同，任何一次落盘失败都不可再用后续的短快照覆盖原始记录。
+        if persisted.is_empty() || error.is_some() {
             return;
         }
-        if let Err(error) = self.store.save_turn_snapshot(&self.turn, persisted) {
-            let mut slot = self
-                .save_error
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if slot.is_none() {
-                *slot = Some(error);
+        if compacted {
+            let mut cache = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
+            match self.store.save_compaction(&self.turn, persisted) {
+                Ok(()) => {
+                    cache.clear(Some(self.turn.conversation_id()));
+                }
+                Err(e) => *error = Some(e),
             }
+        } else {
+            *error = self.store.save_turn_snapshot(&self.turn, persisted).err();
         }
+    }
+}
+
+impl HistorySink for FfiHistorySink {
+    fn on_messages(&self, messages: &[agent_protocol::Message]) {
+        self.save(messages, false);
+    }
+
+    fn on_compacted(&self, messages: &[agent_protocol::Message]) {
+        self.save(messages, true);
     }
 }
 
@@ -778,8 +791,8 @@ impl AgentRuntime {
         &self,
         conversation_id: String,
     ) -> Option<FfiPersistedContextUsage> {
-        let facts = self.store.load_context_usage(&conversation_id)?;
-        let fact = facts.last()?;
+        let conversation = self.store.load(&conversation_id)?;
+        let fact = conversation.current_usage()?;
         Some(FfiPersistedContextUsage {
             context_tokens: fact.context_tokens,
             usage_by_category: usage_by_category_to_ffi(fact.usage_by_category),
@@ -811,8 +824,7 @@ impl AgentRuntime {
             .and_then(|model| agent_models::resolve_session_context_budget(None, model));
         // 优先使用当次实际请求的分类。旧历史缺少用量事实时才按当前模型能力估算。
         let category = conversation
-            .context_usage
-            .last()
+            .current_usage()
             .filter(|fact| fact.context_tokens == context_used)
             .map(|fact| fact.usage_by_category)
             .unwrap_or_else(|| {
@@ -821,7 +833,8 @@ impl AgentRuntime {
                     ..Default::default()
                 };
                 let tools = tool_specs_to_values(config.available_tools(&self.artifact));
-                let history = runtime_messages_to_history_items(&conversation.messages);
+                let history =
+                    runtime_messages_to_history_items(&conversation.into_active_messages());
                 compute_usage_by_category(
                     &config.base_instructions(&self.artifact),
                     &tools,
@@ -863,6 +876,7 @@ impl AgentRuntime {
             reasoning_effort: request.reasoning_effort,
             model_config: None,
             tool_timeout_ms: None,
+            ..Default::default()
         };
         let model_id = strip_custom_local_model_prefix(runtime_config.model.trim()).to_string();
         let model_config =
@@ -940,6 +954,12 @@ impl AgentRuntime {
                     code: "E_CONVERSATION_NOT_FOUND".to_string(),
                     detail: format!("会话不存在：{conversation_id}"),
                 })?;
+        // 预算和模型历史来自同一次加锁读取。
+        if let Some(budget) = turn.initial_budget {
+            runtime_config.initial_context_tokens = Some(budget.active_tokens);
+            runtime_config.initial_context_message_count = Some(budget.message_count);
+            runtime_config.initial_prefill_input_tokens = budget.prefill_input_tokens;
+        }
 
         let artifact = Arc::clone(&self.artifact);
         let registry = Arc::clone(&self.registry);
@@ -963,6 +983,7 @@ impl AgentRuntime {
             let sink = FfiHistorySink {
                 store: Arc::clone(&store),
                 turn,
+                usage_cache: Arc::clone(&usage_cache),
                 save_error: Mutex::new(None),
             };
             let outcome = run_session_with_history_persisting(
@@ -979,8 +1000,8 @@ impl AgentRuntime {
             );
             let mut context_snapshot = None;
             let mut save_error = sink.take_error();
-            if let Some(latest) = outcome.latest_usage {
-                let used = latest.prompt_tokens as i64;
+            if let Some(latest) = outcome.latest_usage.filter(|_| save_error.is_none()) {
+                let used = i64::try_from(latest.prompt_tokens).unwrap_or(i64::MAX);
                 let input = &outcome.messages[..outcome.usage_message_count];
                 let tools = &artifact.runtime.tools[..outcome.usage_tool_count];
                 let mut incremental_cache = create_incremental_usage_by_category_cache(
@@ -997,10 +1018,7 @@ impl AgentRuntime {
                     &history_items,
                     used,
                 );
-                let context_size = runtime_config
-                    .model_config
-                    .as_ref()
-                    .and_then(|model| agent_models::resolve_session_context_budget(None, model));
+                let context_size = runtime_config.resolved_context_window();
                 let now = agent_protocol::now_millis();
                 let update = UsageUpdate {
                     input_tokens: Some(used),
@@ -1017,6 +1035,12 @@ impl AgentRuntime {
                     timestamp: now,
                     context_tokens: used,
                     usage_by_category: category,
+                    budget: Some(agent_history::ContextBudgetSnapshot {
+                        active_tokens: i64::try_from(latest.total()).unwrap_or(i64::MAX),
+                        prefill_input_tokens: outcome.prefill_input_tokens,
+                        // 请求含 system，落盘时去掉 system 并追加 assistant。
+                        message_count: outcome.usage_message_count.min(outcome.messages.len() - 1),
+                    }),
                 };
                 // 删除先从 store 注销代次，再清缓存。持有缓存锁期间验证代次，
                 // 可避免已经删除的回合通过迟到的 usage 回调重新建立快照。
@@ -2248,47 +2272,161 @@ mod tests {
         }
     }
 
+    fn read_request(stream: &mut std::net::TcpStream) -> (String, serde_json::Value) {
+        use std::io::Read;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let header_end;
+        loop {
+            let count = stream.read(&mut chunk).unwrap();
+            if count == 0 {
+                panic!("请求未完成");
+            }
+            buffer.extend_from_slice(&chunk[..count]);
+            if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                header_end = position + 4;
+                break;
+            }
+        }
+        let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        while buffer.len() < header_end + content_length {
+            let count = stream.read(&mut chunk).unwrap();
+            if count == 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..count]);
+        }
+        let request_body: serde_json::Value =
+            serde_json::from_slice(&buffer[header_end..]).unwrap();
+        (headers, request_body)
+    }
+
+    #[test]
+    fn ffi_compacts_after_restart_without_replacing_visible_chat_or_double_counting() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (text, prompt, completion) in [
+                ("旧回答", 850, 55),
+                ("交接摘要", 900, 20),
+                ("新回答", 150, 10),
+                ("继续回答", 180, 10),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                requests.push(read_request(&mut stream).1);
+                let delta = serde_json::json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}]});
+                let usage = serde_json::json!({"choices":[],"usage":{"prompt_tokens":prompt,"completion_tokens":completion}});
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {delta}\n\ndata: {usage}\n\ndata: [DONE]\n\n").unwrap();
+            }
+            requests
+        });
+
+        let storage = temp_storage("compact-restart");
+        let mut id = None;
+        for (question, answer) in [
+            ("旧问题", "旧回答"),
+            ("新问题", "新回答"),
+            ("继续", "继续回答"),
+        ] {
+            let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
+            if id.is_none() {
+                runtime.save_local_custom_model(
+                    serde_json::json!({"id":"demo", "maxInputTokens":1000, "supportsToolCall":true}).to_string(), None, None,
+                ).unwrap();
+            }
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let request = SessionRequest {
+                prompt: question.into(),
+                conversation_id: id.clone(),
+                protocol: Some("openai".into()),
+                api: None,
+                base_url: format!("http://127.0.0.1:{port}"),
+                api_key: "test".into(),
+                model: "demo".into(),
+                reasoning_effort: None,
+            };
+            let handle = runtime
+                .start_session(request, Arc::new(ChannelListener { sender }))
+                .unwrap();
+            id = Some(handle.conversation_id());
+            let mut output = String::new();
+            loop {
+                match receiver
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap()
+                {
+                    SessionEvent::Finished => break,
+                    SessionEvent::Delta(FfiDeltaKind::Text, text) => output.push_str(&text),
+                    SessionEvent::Error(code, detail) => panic!("{code} {detail}"),
+                    SessionEvent::TurnMetrics(metrics) if question == "新问题" => {
+                        assert_eq!(metrics.model_calls, 2);
+                        assert_eq!(metrics.prompt_tokens, 1_050);
+                        assert_eq!(metrics.completion_tokens, 30);
+                        assert!(!metrics.rounds[0].tools_enabled);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(output, answer);
+            if question == "新问题" {
+                let fact = runtime
+                    .get_persisted_context_usage(handle.conversation_id())
+                    .unwrap();
+                assert_eq!(fact.context_tokens, 150);
+            }
+        }
+        let requests = server.join().unwrap();
+        let summary = &requests[1];
+        assert!(summary.get("tools").is_none());
+        assert_eq!(
+            summary["messages"][3]["content"],
+            agent_runtime::compact::SUMMARIZATION_PROMPT
+        );
+        assert!(!summary.to_string().contains("新问题"));
+        for request in &requests[2..] {
+            assert!(request["tools"].is_array());
+            assert_eq!(
+                request["messages"][2]["content"],
+                agent_runtime::compact::format_summary_text("交接摘要")
+            );
+            assert_eq!(request["messages"][3]["content"], "新问题");
+            assert!(!request.to_string().contains("旧回答"));
+        }
+        let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
+        let chat = runtime.get_conversation(id.unwrap()).unwrap();
+        assert_eq!(
+            chat.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["旧问题", "旧回答", "新问题", "新回答", "继续", "继续回答"]
+        );
+        assert_eq!(runtime.list_conversations()[0].message_count, 6);
+        drop(runtime);
+        let _ = std::fs::remove_dir_all(storage);
+    }
+
     #[test]
     fn responses_api_routes_session_to_responses_endpoint() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = Vec::new();
-            let mut chunk = [0u8; 4096];
-            let header_end;
-            loop {
-                let count = stream.read(&mut chunk).unwrap();
-                if count == 0 {
-                    panic!("请求未完成");
-                }
-                buffer.extend_from_slice(&chunk[..count]);
-                if let Some(position) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                    header_end = position + 4;
-                    break;
-                }
-            }
-            let headers = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    line.to_ascii_lowercase()
-                        .strip_prefix("content-length:")
-                        .and_then(|value| value.trim().parse::<usize>().ok())
-                })
-                .unwrap_or(0);
-            while buffer.len() < header_end + content_length {
-                let count = stream.read(&mut chunk).unwrap();
-                if count == 0 {
-                    break;
-                }
-                buffer.extend_from_slice(&chunk[..count]);
-            }
-            let request_body: serde_json::Value =
-                serde_json::from_slice(&buffer[header_end..]).unwrap();
+            let (headers, request_body) = read_request(&mut stream);
             let instructions = request_body["instructions"].as_str().unwrap();
             assert_eq!(instructions, BASE_INSTRUCTIONS);
             assert!(

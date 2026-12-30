@@ -1,0 +1,8 @@
+OpenAI Codex
+Copyright 2025 OpenAI
+https://github.com/openai/codex
+
+The files in templates/compact are from codex-rs/prompts/templates/compact.
+The context budget, compaction, and truncation logic in src/context_budget.rs,
+src/compact.rs, src/session.rs and src/token_utils.rs is adapted for Jasmine
+from codex-rs (Apache License 2.0, see LICENSE).

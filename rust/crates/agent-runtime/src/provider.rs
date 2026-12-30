@@ -1489,10 +1489,26 @@ fn classify_provider_error_fields(
     if quota_exhausted(&code_lower) || quota_exhausted(&kind_lower) {
         return Some(ProviderError::QuotaExceeded(message));
     }
+    // Claude 与 Gemini 通常只给通用的参数错误类型。仅识别明确的输入超限消息，
+    // 避免将配额、输出上限或其他 400 错误当成上下文不足而额外发起摘要请求。
+    let context_code =
+        |value: &str| matches!(value, "context_length_exceeded" | "context_window_exceeded");
+    if context_code(&code_lower)
+        || context_code(&kind_lower)
+        || ((kind_lower == "invalid_request_error"
+            || status_lower == "invalid_argument"
+            || status == Some(400))
+            && {
+                let text = message.to_ascii_lowercase();
+                text.starts_with("prompt is too long:")
+                    || text.contains("input token count")
+                        && text.contains("exceeds the maximum number of tokens allowed")
+                    || text.contains("maximum context length is") && text.contains("tokens")
+            })
+    {
+        return Some(ProviderError::ContextWindowExceeded(message));
+    }
     match code_lower.as_str() {
-        "context_length_exceeded" => {
-            return Some(ProviderError::ContextWindowExceeded(message));
-        }
         "content_policy_violation" => {
             return Some(ProviderError::ContentPolicyViolation(message));
         }
@@ -1848,6 +1864,27 @@ mod tests {
         );
         assert_eq!(server.calls.load(Ordering::SeqCst), 3);
         assert_eq!(sink.retries.len(), 2);
+    }
+
+    #[test]
+    fn claude_and_gemini_report_input_limits_as_invalid_arguments() {
+        for body in [
+            r#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 200010 tokens > 200000 maximum"}}"#,
+            r#"{"error":{"status":"INVALID_ARGUMENT","message":"The input token count (10001) exceeds the maximum number of tokens allowed (10000)."}} "#,
+        ] {
+            assert!(matches!(
+                classify_http_error(400, body, None),
+                ProviderError::ContextWindowExceeded(_)
+            ));
+        }
+        assert!(matches!(
+            classify_http_error(
+                400,
+                r#"{"error":{"type":"invalid_request_error","message":"max_tokens is too large"}}"#,
+                None
+            ),
+            ProviderError::InvalidRequest(_)
+        ));
     }
 
     #[test]

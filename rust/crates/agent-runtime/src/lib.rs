@@ -1,9 +1,12 @@
 //! 运行时：消费 FFI 传入的同一份装配产物字节，驱动 ReAct 循环、工具调度、权限强制与取消。
 
+pub mod compact;
+pub mod context_budget;
 pub mod provider;
 pub mod registry;
 mod scheduler;
 pub mod session;
+mod token_utils;
 
 pub use provider::{
     ChatRequest, ChatResponse, ChatSink, HttpProvider, ModelError, ModelProvider, RetryConfig,

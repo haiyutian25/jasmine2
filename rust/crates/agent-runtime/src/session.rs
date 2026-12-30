@@ -1,5 +1,9 @@
 //! 会话执行：ReAct 循环、工具调度、参数校验、能力推导与权限强制、取消、输出隔离。
 
+use crate::compact::{SUMMARIZATION_PROMPT, build_compacted_history, format_summary_text};
+use crate::context_budget::{
+    ContextBudgetPolicy, ContextWindowTokenStatus, estimate_message_tokens, estimate_request_tokens,
+};
 use crate::provider::{ChatRequest, ChatSink, ModelError, ModelProvider};
 use crate::registry::ToolRegistry;
 use crate::scheduler::{ToolOutcome, ToolScheduler};
@@ -70,6 +74,11 @@ pub trait SessionListener: Send + Sync {
 /// 工具组的助手消息与全部结果始终出现在同一份快照中。
 pub trait HistorySink: Send + Sync {
     fn on_messages(&self, messages: &[Message]);
+
+    /// 替换模型上下文。持久化实现可独立保留用户可见的对话。
+    fn on_compacted(&self, messages: &[Message]) {
+        self.on_messages(messages);
+    }
 }
 
 /// 把模型流式回调接到会话监听器上。
@@ -78,12 +87,14 @@ struct SessionSink<'a> {
     started: Instant,
     first_token_ms: &'a Cell<Option<u64>>,
     retries: &'a Cell<u32>,
+    emitted: bool,
     /// 本轮模型调用产生的思考内容原文（用于助手消息历史回传）。
     reasoning: String,
 }
 
 impl SessionSink<'_> {
-    fn note_first_token(&self) {
+    fn note_first_token(&mut self) {
+        self.emitted = true;
         if self.first_token_ms.get().is_none() {
             self.first_token_ms
                 .set(Some(self.started.elapsed().as_millis() as u64));
@@ -109,6 +120,19 @@ impl ChatSink for SessionSink<'_> {
     }
 }
 
+/// 压缩请求的摘要不推送给聊天界面，只统计重试次数；正文从 `ChatResponse` 读取。
+struct CompactionSink<'a> {
+    retries: &'a Cell<u32>,
+}
+
+impl ChatSink for CompactionSink<'_> {
+    fn on_text(&mut self, _text: &str) {}
+
+    fn on_retry(&mut self, _attempt: u32, _delay_ms: u64, _layer: &str) {
+        self.retries.set(self.retries.get().saturating_add(1));
+    }
+}
+
 /// 运行时配置：模型协议、端点、凭据与模型名，均由运行时提供，不进入装配产物与指纹。
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeConfig {
@@ -126,9 +150,44 @@ pub struct RuntimeConfig {
     pub model_config: Option<agent_models::CustomModel>,
     /// 单个工具执行超时（毫秒），默认来自装配策略。
     pub tool_timeout_ms: Option<u64>,
+    /// 上下文窗口预算（token）。为空时使用模型配置推导。
+    pub context_window_tokens: Option<i64>,
+    /// 自动压缩阈值（token）。为空时按上下文窗口的 90% 计算（对齐 codex）。
+    pub auto_compact_token_limit: Option<i64>,
+    /// 会话已有上下文的 token 数（由上层最近一次的用量事实提供）。
+    pub initial_context_tokens: Option<i64>,
+    /// 持久化用量覆盖的历史条数（不含 system），之后的消息单独估算。
+    pub initial_context_message_count: Option<usize>,
+    /// 当前窗口首次请求的输入量，供 BodyAfterPrefix 计数。
+    pub initial_prefill_input_tokens: Option<i64>,
+    pub context_budget: ContextBudgetPolicy,
+    /// 压缩提示词覆盖；为空时使用 codex 的 `SUMMARIZATION_PROMPT`。
+    pub compact_prompt: Option<String>,
 }
 
 impl RuntimeConfig {
+    /// 上下文窗口预算：显式覆盖优先，否则使用模型配置推导的输入上下文长度。
+    pub fn resolved_context_window(&self) -> Option<i64> {
+        self.context_window_tokens
+            .filter(|value| *value > 0)
+            .or_else(|| {
+                self.model_config
+                    .as_ref()
+                    .and_then(|model| agent_models::resolve_session_context_budget(None, model))
+            })
+    }
+
+    pub fn resolved_auto_compact_limit(&self) -> Option<i64> {
+        self.context_budget
+            .status(
+                self.resolved_context_window(),
+                self.auto_compact_token_limit,
+                0,
+                None,
+            )
+            .auto_compact_scope_limit
+    }
+
     /// 不能查询文档的模型也可按需生成简单组件，避免为每次问答附带完整说明。
     pub fn base_instructions(&self, artifact: &Artifact) -> Cow<'static, str> {
         if artifact.prompt_pack.open_ui.is_some()
@@ -303,14 +362,14 @@ pub fn run_session_with_observer(
     )
 }
 
-/// 会话执行结果：包含运行结果与完整对话消息（system + 历史 + 本轮新增，
-/// 供上层会话存储按会话回写）。
+/// 会话执行结果包含模型可见的当前上下文，完整对话通过 HistorySink 独立保存。
 #[derive(Debug, Clone)]
 pub struct SessionOutcome {
     pub result: Result<(), RuntimeError>,
     pub messages: Vec<Message>,
     /// 最近一次模型调用返回的 token 用量（用于上下文用量统计的 used）。
     pub latest_usage: Option<TokenUsage>,
+    pub prefill_input_tokens: Option<i64>,
     /// 与 latest_usage 对应的请求，供用量分类使用（不包含此请求的回复）。
     pub usage_message_count: usize,
     pub usage_tool_count: usize,
@@ -318,7 +377,7 @@ pub struct SessionOutcome {
 }
 
 /// 带结构化历史与观测的会话执行：历史消息按协议原样回灌（支持 assistant tool_calls
-/// 与 tool 结果），不做裁剪或压缩。
+/// 与 tool 结果），达到预算时压缩模型上下文。
 #[allow(clippy::too_many_arguments)]
 pub fn run_session_with_history(
     artifact: &Artifact,
@@ -345,7 +404,7 @@ pub fn run_session_with_history(
     .result
 }
 
-/// 与 [`run_session_with_history`] 相同，但额外返回完整对话消息，便于运行时持久化。
+/// 额外返回本轮结束时模型可见的上下文，可能已压缩。
 #[allow(clippy::too_many_arguments)]
 pub fn run_session_with_history_collect(
     artifact: &Artifact,
@@ -418,6 +477,7 @@ fn run_session_with_history_inner(
         result: Err(error),
         messages: vec![],
         latest_usage: None,
+        prefill_input_tokens: None,
         usage_message_count: 0,
         usage_tool_count: 0,
         usage_system_bytes: 0,
@@ -495,6 +555,7 @@ fn run_session_with_history_inner(
         result: result.map_err(|failure| failure.error),
         messages,
         latest_usage: accum.latest_usage,
+        prefill_input_tokens: accum.prefill_input_tokens,
         usage_message_count: accum.usage_message_count,
         usage_tool_count: accum.usage_tool_count,
         usage_system_bytes: accum.usage_system_bytes,
@@ -529,18 +590,52 @@ struct TurnAccum {
     usage_message_count: usize,
     usage_tool_count: usize,
     usage_system_bytes: usize,
+    /// 最近一次模型响应报告的上下文总量（prompt + completion）。
+    reported_context_tokens: Option<i64>,
+    /// 最近一次用量覆盖的消息数（包含助手回复）。
+    reported_message_count: usize,
+    prefill_input_tokens: Option<i64>,
 }
 
 impl TurnAccum {
     fn merge_usage(&mut self, usage: Option<TokenUsage>, request: &ChatRequest<'_>) {
         self.latest_usage = usage;
         if let Some(next) = usage {
+            if next.prompt_tokens > 0 {
+                self.reported_context_tokens =
+                    Some(i64::try_from(next.total()).unwrap_or(i64::MAX));
+                self.reported_message_count = request.messages.len() + 1;
+                self.prefill_input_tokens
+                    .get_or_insert(i64::try_from(next.prompt_tokens).unwrap_or(i64::MAX));
+            }
             self.usage_message_count = request.messages.len();
             self.usage_tool_count = request.tools.len();
             self.usage_system_bytes = request.messages[0].content.len();
             let current = self.usage.unwrap_or_default();
             self.usage = Some(current.accumulate(Some(next)));
         }
+    }
+
+    fn active_context_tokens(&self, messages: &[Message], tools: &[ToolSpec]) -> i64 {
+        if let (Some(reported), Some(tail)) = (
+            self.reported_context_tokens,
+            messages.get(self.reported_message_count..),
+        ) {
+            return tail.iter().fold(reported, |total, message| {
+                total.saturating_add(estimate_message_tokens(message))
+            });
+        }
+        estimate_request_tokens(messages, tools)
+    }
+
+    fn reset_context_reporting(&mut self) {
+        self.reported_context_tokens = None;
+        self.reported_message_count = 0;
+        self.prefill_input_tokens = None;
+        self.latest_usage = None;
+        self.usage_message_count = 0;
+        self.usage_tool_count = 0;
+        self.usage_system_bytes = 0;
     }
 }
 
@@ -611,6 +706,15 @@ impl Session<'_> {
             Message::system(self.config.base_instructions(self.artifact)),
         );
         agent_protocol::message::repair_tool_history(messages);
+        if messages.len() > 1 {
+            accum.reported_context_tokens = self.config.initial_context_tokens.filter(|&n| n > 0);
+            accum.reported_message_count = self
+                .config
+                .initial_context_message_count
+                .map_or(messages.len(), |n| n.saturating_add(1));
+            accum.prefill_input_tokens = self.config.initial_prefill_input_tokens;
+        }
+        // 先保存原始输入。首个正式请求前只压缩旧历史，不能截断或改写待处理的问题。
         messages.push(Message::user(user_prompt));
         notify_history(messages, self.history_sink);
 
@@ -620,12 +724,40 @@ impl Session<'_> {
             ensure_active(self.cancel)?;
             state = match state {
                 LoopState::AwaitModel => {
-                    let request = ChatRequest {
-                        messages,
-                        tools,
-                        reasoning_effort: self.config.reasoning_effort.as_deref(),
+                    let pending = usize::from(accum.tool_rounds == 0);
+                    let end = messages.len() - pending;
+                    let can_compact = end > 1;
+                    let mut compacted = false;
+                    if can_compact && self.should_auto_compact(accum, messages, tools, end) {
+                        self.compact_history(messages, end, accum)?;
+                        compacted = true;
+                    }
+                    // 同一模型步骤只允许一次压缩。工具提交后才有新的可压缩内容。
+                    let assistant = loop {
+                        ensure_active(self.cancel)?;
+                        let request = ChatRequest {
+                            messages,
+                            tools,
+                            reasoning_effort: self.config.reasoning_effort.as_deref(),
+                        };
+                        match self.await_model(&request, accum, &mut metrics) {
+                            Ok(assistant) => break assistant,
+                            Err(failure)
+                                if can_compact
+                                    && !compacted
+                                    && matches!(
+                                        failure.provider,
+                                        ProviderError::ContextWindowExceeded(_)
+                                    ) =>
+                            {
+                                self.report_loop(&metrics, false);
+                                metrics = LoopMetrics::default();
+                                self.compact_history(messages, end, accum)?;
+                                compacted = true;
+                            }
+                            Err(failure) => return Err(failure),
+                        }
                     };
-                    let assistant = self.await_model(&request, accum, &mut metrics)?;
                     if assistant.tool_calls.is_empty() {
                         LoopState::Finish(assistant)
                     } else {
@@ -665,6 +797,8 @@ impl Session<'_> {
                                 messages[0].content.push_str(doc);
                             }
                             tools = remaining;
+                            // 系统提示词和工具定义已变化，旧的用量报告不再对应当前请求。
+                            accum.reset_context_reporting();
                         }
                     }
                     // 整组提交。只有助手调用和全部配对结果都就绪，才允许落盘及通知监听器。
@@ -707,6 +841,20 @@ impl Session<'_> {
                         messages.push(assistant);
                         notify_history(messages, self.history_sink);
                     }
+                    if self
+                        .config
+                        .context_budget
+                        .post_turn_compact_threshold_percent
+                        > 0
+                        && self
+                            .budget_status(accum, messages, tools)
+                            .turn_end_compaction_threshold_reached
+                    {
+                        // 可选的回合末压缩失败也应保留已完成的回答。
+                        self.report_loop(&metrics, true);
+                        metrics = LoopMetrics::default();
+                        let _ = self.compact_history(messages, messages.len(), accum);
+                    }
                     return Ok(());
                 }
             };
@@ -726,6 +874,122 @@ impl Session<'_> {
         }
     }
 
+    fn budget_status(
+        &self,
+        accum: &TurnAccum,
+        messages: &[Message],
+        tools: &[ToolSpec],
+    ) -> ContextWindowTokenStatus {
+        self.config.context_budget.status(
+            self.config.resolved_context_window(),
+            self.config.auto_compact_token_limit,
+            accum.active_context_tokens(messages, tools),
+            accum.prefill_input_tokens,
+        )
+    }
+
+    fn should_auto_compact(
+        &self,
+        accum: &TurnAccum,
+        messages: &[Message],
+        tools: &[ToolSpec],
+        end: usize,
+    ) -> bool {
+        if self.config.resolved_context_window().is_none()
+            && self.config.auto_compact_token_limit.is_none()
+        {
+            return false;
+        }
+        let status = self.budget_status(accum, &messages[..end], tools);
+        status.token_limit_reached
+            || messages.get(end).is_some_and(|pending| {
+                status.input_reaches_limit(estimate_message_tokens(pending), false)
+            })
+    }
+
+    /// 请求只复制一次，失败或取消时保留原始历史。end 之后为本轮待处理输入。
+    fn compact_history(
+        &self,
+        messages: &mut Vec<Message>,
+        end: usize,
+        accum: &mut TurnAccum,
+    ) -> Result<(), Failure> {
+        ensure_active(self.cancel)?;
+        let mut input = messages[..end].to_vec();
+        let prompt = self
+            .config
+            .compact_prompt
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(SUMMARIZATION_PROMPT);
+        input.push(Message::user(prompt));
+        let summary_suffix = loop {
+            ensure_active(self.cancel)?;
+            let request = ChatRequest {
+                messages: &input,
+                tools: &[],
+                reasoning_effort: self.config.reasoning_effort.as_deref(),
+            };
+            let mut sink = CompactionSink {
+                retries: self.retries,
+            };
+            accum.model_calls = accum.model_calls.saturating_add(1);
+            let started = Instant::now();
+            let result = self.provider.complete(&request, self.cancel, &mut sink);
+            let usage = match &result {
+                Ok(response) => response.usage,
+                Err(error) => error.token_usage(),
+            };
+            if let Some(usage) = usage {
+                accum.usage = Some(accum.usage.unwrap_or_default().accumulate(Some(usage)));
+            }
+            let valid = result
+                .as_ref()
+                .is_ok_and(|r| !r.content.trim().is_empty() && r.tool_calls.is_empty());
+            self.report_loop(
+                &LoopMetrics {
+                    model_call: accum.model_calls,
+                    model_ms: started.elapsed().as_millis() as u64,
+                    prompt_tokens: usage.map(|u| u.prompt_tokens),
+                    ..Default::default()
+                },
+                valid && !self.cancel.is_cancelled(),
+            );
+            ensure_active(self.cancel)?;
+            match result {
+                Ok(response) if valid => break response.content,
+                Ok(_) => {
+                    return Err(Failure::runtime(RuntimeError::new(
+                        "E_COMPACTION_FAILED",
+                        "模型未返回有效的上下文摘要，已保留原始历史",
+                    )));
+                }
+                Err(ProviderError::ContextWindowExceeded(_)) if input.len() > 2 => {
+                    // 跳过 system，移除最旧消息及紧随其后的整组工具结果。
+                    let next = 2 + input[2..]
+                        .iter()
+                        .take_while(|m| m.role == Role::Tool)
+                        .count();
+                    input.drain(1..next);
+                }
+                Err(error) => {
+                    return Err(Failure {
+                        error: map_model_error(error.clone(), self.cancel),
+                        provider: error,
+                    });
+                }
+            }
+        };
+        let summary = format_summary_text(&summary_suffix);
+        let compacted = build_compacted_history(&messages[1..end], &summary);
+        messages.splice(1..end, compacted);
+        accum.reset_context_reporting();
+        if let Some(sink) = self.history_sink {
+            sink.on_compacted(messages);
+        }
+        Ok(())
+    }
+
     fn await_model(
         &self,
         request: &ChatRequest<'_>,
@@ -738,6 +1002,7 @@ impl Session<'_> {
             first_token_ms: self.first_token_ms,
             retries: self.retries,
             reasoning: String::new(),
+            emitted: false,
         };
         accum.model_calls = accum.model_calls.saturating_add(1);
         metrics.model_call = accum.model_calls;
@@ -752,9 +1017,16 @@ impl Session<'_> {
         metrics.prompt_tokens = usage.map(|u| u.prompt_tokens);
         accum.merge_usage(usage, request);
         ensure_active(self.cancel)?;
-        let response = result.map_err(|error| Failure {
-            error: map_model_error(error.clone(), self.cancel),
-            provider: error,
+        let response = result.map_err(|error| {
+            let runtime = map_model_error(error.clone(), self.cancel);
+            // 已经推送的正文或思考不可撤销，不能重放同一请求。
+            if sink.emitted && matches!(error, ProviderError::ContextWindowExceeded(_)) {
+                return Failure::runtime(runtime);
+            }
+            Failure {
+                error: runtime,
+                provider: error,
+            }
         })?;
         metrics.tool_calls = u32::try_from(response.tool_calls.len()).unwrap_or(u32::MAX);
         let mut assistant =
@@ -866,6 +1138,7 @@ pub fn isolate_tool_output(name: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compact::SUMMARY_PREFIX;
     use crate::provider::ChatResponse;
     use agent_core::artifact::{LoopDeclaration, ModelDeclaration, ModuleRef};
     use agent_core::{Json, ToolContext, ToolError, ToolHandler, ToolOutput, ToolPolicy};
@@ -933,7 +1206,7 @@ mod tests {
     }
 
     struct ScriptedProvider {
-        responses: Mutex<VecDeque<ChatResponse>>,
+        responses: Mutex<VecDeque<Result<ChatResponse, ModelError>>>,
         requests: Mutex<Vec<RecordedRequest>>,
         cancel_during_call: Mutex<Option<CancelToken>>,
         reasoning: Mutex<Option<String>>,
@@ -941,6 +1214,10 @@ mod tests {
 
     impl ScriptedProvider {
         fn new(responses: Vec<ChatResponse>) -> Self {
+            Self::with_outcomes(responses.into_iter().map(Ok).collect())
+        }
+
+        fn with_outcomes(responses: Vec<Result<ChatResponse, ModelError>>) -> Self {
             Self {
                 responses: Mutex::new(responses.into()),
                 requests: Mutex::new(Vec::new()),
@@ -986,12 +1263,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(ChatResponse {
-                    content: String::new(),
-                    tool_calls: Vec::new(),
-                    finish_reason: Some("stop".to_string()),
-                    ..Default::default()
-                });
+                .unwrap_or_else(|| {
+                    Ok(ChatResponse {
+                        finish_reason: Some("stop".to_string()),
+                        ..Default::default()
+                    })
+                })?;
             if let Some(reasoning) = self.reasoning.lock().unwrap().clone() {
                 sink.on_reasoning(&reasoning);
             }
@@ -1096,6 +1373,7 @@ mod tests {
             reasoning_effort: None,
             model_config: None,
             tool_timeout_ms: None,
+            ..Default::default()
         }
     }
 
@@ -1906,6 +2184,442 @@ mod tests {
                 .all(|message| message.tool_calls.is_empty() && message.role != Role::Tool),
             "取消工具调用后，下一次模型请求不能携带无结果的工具调用"
         );
+    }
+
+    #[test]
+    fn auto_compacts_over_budget_history_before_calling_the_model() {
+        let spec = echo_spec();
+        let registry = fake_registry(&spec, Arc::default());
+        let artifact = artifact(vec![spec], vec![], Some(model_decl()));
+        let provider = ScriptedProvider::with_outcomes(vec![
+            Ok(ChatResponse {
+                content: "上一轮摘要".into(),
+                usage: Some(TokenUsage {
+                    prompt_tokens: 950,
+                    completion_tokens: 5,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            Ok(ChatResponse {
+                content: "最终回答".into(),
+                usage: Some(TokenUsage {
+                    prompt_tokens: 180,
+                    completion_tokens: 10,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        ]);
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(1_000);
+        cfg.auto_compact_token_limit = Some(800);
+        cfg.initial_context_tokens = Some(900);
+        let listener = RecordingListener::new();
+        let history_sink = Snapshots::default();
+        let history = vec![Message::user("旧问题"), Message::assistant("旧回答")];
+        let outcome = run_session_with_history_persisting(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            history,
+            "新问题",
+            &listener,
+            None,
+            &CancelToken::new(),
+            &history_sink,
+        );
+        outcome.result.unwrap();
+
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 2);
+        // 第一次请求是压缩请求：不携带工具，末尾是 codex 的压缩提示词。
+        assert!(requests[0].tools.is_empty());
+        assert_eq!(
+            requests[0].messages.last().unwrap().content,
+            SUMMARIZATION_PROMPT
+        );
+        assert!(!requests[0].messages.iter().any(|m| m.content == "新问题"));
+        // 压缩后再追加本轮输入，摘要只替换旧上下文。
+        let second = &requests[1].messages;
+        assert_eq!(second[0].content, BASE_INSTRUCTIONS);
+        assert_eq!(second[1].content, "旧问题");
+        assert_eq!(second.last().unwrap().content, "新问题");
+        let summary = &second[2];
+        assert_eq!(summary.role, Role::User);
+        assert!(summary.content.starts_with(&format!("{SUMMARY_PREFIX}\n")));
+        assert!(summary.content.ends_with("上一轮摘要"));
+        assert!(!second.iter().any(|m| m.content.contains("旧回答")));
+        assert!(!requests[1].tools.is_empty());
+        // 压缩摘要不推送给聊天界面。
+        assert_eq!(listener.deltas.lock().unwrap().as_slice(), ["最终回答"]);
+        // 历史检查点收到压缩后的完整快照，且最终回答写入结果。
+        let snapshots = history_sink.0.lock().unwrap();
+        assert!(snapshots.iter().any(|snapshot| {
+            snapshot.len() == 4
+                && snapshot
+                    .get(2)
+                    .is_some_and(|message| message.content.contains("上一轮摘要"))
+        }));
+        drop(snapshots);
+        assert_eq!(outcome.messages.last().unwrap().content, "最终回答");
+        assert_eq!(outcome.latest_usage.unwrap().prompt_tokens, 180);
+    }
+
+    #[test]
+    fn compaction_retries_after_context_limit_by_dropping_oldest_item() {
+        let spec = echo_spec();
+        let registry = fake_registry(&spec, Arc::default());
+        let artifact = artifact(vec![spec], vec![], Some(model_decl()));
+        let provider = ScriptedProvider::with_outcomes(vec![
+            Err(ProviderError::ContextWindowExceeded("too big".into())),
+            Ok(ChatResponse {
+                content: "压缩摘要".into(),
+                ..Default::default()
+            }),
+            Ok(ChatResponse {
+                content: "最终回答".into(),
+                ..Default::default()
+            }),
+        ]);
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(1_000);
+        cfg.auto_compact_token_limit = Some(100);
+        let history = vec![Message::user("最早的问题"), Message::user("较新的问题")];
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            &history,
+            "当前问题",
+            &RecordingListener::new(),
+            None,
+            &CancelToken::new(),
+        );
+        outcome.result.unwrap();
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[0]
+                .messages
+                .iter()
+                .any(|m| m.content == "最早的问题")
+        );
+        assert!(
+            requests[1]
+                .messages
+                .iter()
+                .all(|m| m.content != "最早的问题")
+        );
+        assert!(
+            requests[1]
+                .messages
+                .iter()
+                .any(|m| m.content == "较新的问题")
+        );
+        assert_eq!(
+            requests[1].messages.last().unwrap().content,
+            SUMMARIZATION_PROMPT
+        );
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|m| m.content.contains("压缩摘要"))
+        );
+    }
+
+    #[test]
+    fn context_limit_error_triggers_reactive_compaction_and_retry() {
+        let spec = echo_spec();
+        let registry = fake_registry(&spec, Arc::default());
+        let artifact = artifact(vec![spec], vec![], Some(model_decl()));
+        let provider = ScriptedProvider::with_outcomes(vec![
+            Err(ProviderError::ContextWindowExceeded("too big".into())),
+            Ok(ChatResponse {
+                content: "交接摘要".into(),
+                ..Default::default()
+            }),
+            Ok(ChatResponse {
+                content: "恢复后的回答".into(),
+                ..Default::default()
+            }),
+        ]);
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(100_000);
+        let history = vec![Message::user("历史用户消息")];
+        let listener = RecordingListener::new();
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            &history,
+            "继续",
+            &listener,
+            None,
+            &CancelToken::new(),
+        );
+        outcome.result.unwrap();
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(!requests[0].tools.is_empty());
+        assert!(requests[1].tools.is_empty());
+        assert_eq!(
+            requests[1].messages.last().unwrap().content,
+            SUMMARIZATION_PROMPT
+        );
+        assert!(!requests[2].tools.is_empty());
+        assert!(
+            requests[2]
+                .messages
+                .iter()
+                .any(|message| message.content.starts_with(&format!("{SUMMARY_PREFIX}\n")))
+        );
+        assert_eq!(listener.deltas.lock().unwrap().as_slice(), ["恢复后的回答"]);
+    }
+
+    #[test]
+    fn repeated_limit_stops_without_summarizing_the_pending_question() {
+        let (artifact, registry) = ui_artifact();
+        let limit = || Err(ProviderError::ContextWindowExceeded("too large".into()));
+        let provider = ScriptedProvider::with_outcomes(vec![limit(), Ok(final_answer()), limit()]);
+        let prompt = "长问题".repeat(12_000);
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &config("k"),
+            &[Message::user("历史")],
+            &prompt,
+            &RecordingListener::new(),
+            None,
+            &CancelToken::new(),
+        );
+        assert_eq!(outcome.result.unwrap_err().code, "E_MODEL_CONTEXT_LIMIT");
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].messages.iter().all(|m| m.content != prompt));
+        assert_eq!(requests[2].messages.last().unwrap().content, prompt);
+        assert_eq!(outcome.messages.last().unwrap().content, prompt);
+    }
+
+    #[test]
+    fn compaction_failure_or_cancellation_preserves_the_original_history() {
+        let (artifact, registry) = ui_artifact();
+        let mut cfg = config("k");
+        cfg.auto_compact_token_limit = Some(1);
+        for cancelled in [false, true] {
+            let cancel = CancelToken::new();
+            let provider = ScriptedProvider::new(vec![ChatResponse {
+                content: "  ".into(),
+                ..Default::default()
+            }]);
+            if cancelled {
+                provider.cancel_during_call(cancel.clone());
+            }
+            let history = vec![Message::user("历史"), Message::assistant("旧回答")];
+            let sink = Snapshots::default();
+            let outcome = run_session_with_history_persisting(
+                &artifact,
+                &registry,
+                &provider,
+                &cfg,
+                history.clone(),
+                "新问题",
+                &RecordingListener::new(),
+                None,
+                &cancel,
+                &sink,
+            );
+            assert_eq!(
+                outcome.result.unwrap_err().code,
+                if cancelled {
+                    "E_CANCELLED"
+                } else {
+                    "E_COMPACTION_FAILED"
+                }
+            );
+            assert_eq!(outcome.messages[1..3], history);
+            assert_eq!(sink.0.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn one_step_with_streamed_output_is_never_replayed_on_a_limit_error() {
+        struct Partial;
+        impl ModelProvider for Partial {
+            fn complete(
+                &self,
+                request: &ChatRequest<'_>,
+                _: &CancelToken,
+                sink: &mut dyn ChatSink,
+            ) -> Result<ChatResponse, ModelError> {
+                assert!(!request.tools.is_empty());
+                sink.on_reasoning("已推送");
+                Err(ProviderError::ContextWindowExceeded("stream".into()))
+            }
+        }
+        let (artifact, registry) = ui_artifact();
+        let listener = RecordingListener::new();
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &Partial,
+            &config("k"),
+            &[Message::user("历史")],
+            "新问题",
+            &listener,
+            None,
+            &CancelToken::new(),
+        );
+        assert_eq!(outcome.result.unwrap_err().code, "E_MODEL_CONTEXT_LIMIT");
+        assert_eq!(*listener.reasoning_deltas.lock().unwrap(), ["已推送"]);
+    }
+
+    #[test]
+    fn tool_results_and_unreported_assistants_are_counted_once() {
+        let mut accum = TurnAccum::default();
+        let mut messages = vec![Message::system("system"), Message::user("user")];
+        let usage = TokenUsage {
+            prompt_tokens: 60,
+            completion_tokens: 30,
+            ..Default::default()
+        };
+        accum.merge_usage(
+            Some(usage),
+            &ChatRequest {
+                messages: &messages,
+                tools: &[],
+                reasoning_effort: None,
+            },
+        );
+        messages.push(Message::assistant("already included"));
+        messages.push(Message::tool_result("call", "result"));
+        let after_tool = 90 + estimate_message_tokens(&messages[3]);
+        assert_eq!(accum.active_context_tokens(&messages, &[]), after_tool);
+        accum.merge_usage(
+            None,
+            &ChatRequest {
+                messages: &messages,
+                tools: &[],
+                reasoning_effort: None,
+            },
+        );
+        messages.push(Message::assistant("new output"));
+        messages.push(Message::tool_result("call2", "other"));
+        assert_eq!(
+            accum.active_context_tokens(&messages, &[]),
+            after_tool
+                + estimate_message_tokens(&messages[4])
+                + estimate_message_tokens(&messages[5])
+        );
+    }
+
+    #[test]
+    fn restored_usage_also_counts_unreported_history_and_next_input() {
+        let (artifact, registry) = ui_artifact();
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(1_000);
+        cfg.initial_context_tokens = Some(880);
+        cfg.initial_context_message_count = Some(2);
+        let history = vec![
+            Message::user("问题"),
+            Message::assistant("回答"),
+            Message::user("x".repeat(44)),
+        ];
+        let provider = ScriptedProvider::new(vec![final_answer(), final_answer()]);
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            &history,
+            "next",
+            &RecordingListener::new(),
+            None,
+            &CancelToken::new(),
+        );
+        outcome.result.unwrap();
+        assert_eq!(provider.requests().len(), 2);
+        assert!(provider.requests()[0].tools.is_empty());
+    }
+
+    #[test]
+    fn mid_turn_compaction_counts_tool_output_and_discards_stale_usage() {
+        let (artifact, registry) = ui_artifact();
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(1_000);
+        let mut call = tool_call("read", r#"{"path":"test"}"#);
+        call.usage = Some(TokenUsage {
+            prompt_tokens: 850,
+            completion_tokens: 49,
+            ..Default::default()
+        });
+        let provider = ScriptedProvider::with_outcomes(vec![
+            Ok(call),
+            Ok(final_answer()),
+            Err(ProviderError::Transport("offline".into())),
+        ]);
+        let listener = RecordingListener::new();
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            &[],
+            "读取",
+            &listener,
+            None,
+            &CancelToken::new(),
+        );
+        assert_eq!(outcome.result.unwrap_err().code, "E_MODEL_UNAVAILABLE");
+        let requests = provider.requests();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].tools.is_empty());
+        assert_eq!(requests[1].messages[3].role, Role::Tool);
+        assert_eq!(
+            requests[2].messages.last().unwrap().content,
+            format_summary_text("完成")
+        );
+        assert_eq!(listener.tool_results.lock().unwrap().len(), 1);
+        assert!(outcome.latest_usage.is_none());
+        assert_eq!(outcome.usage_message_count, 0);
+    }
+
+    #[test]
+    fn optional_post_turn_compaction_preserves_an_answer_even_when_summary_fails() {
+        let (artifact, registry) = ui_artifact();
+        let mut cfg = config("k");
+        cfg.context_window_tokens = Some(1_000);
+        cfg.context_budget.post_turn_compact_threshold_percent = 80;
+        let mut answer = final_answer();
+        answer.usage = Some(TokenUsage {
+            prompt_tokens: 750,
+            completion_tokens: 10,
+            ..Default::default()
+        });
+        let provider = ScriptedProvider::with_outcomes(vec![
+            Ok(answer),
+            Err(ProviderError::Transport("summary failed".into())),
+        ]);
+        let outcome = run_session_with_history_collect(
+            &artifact,
+            &registry,
+            &provider,
+            &cfg,
+            &[],
+            "问题",
+            &RecordingListener::new(),
+            None,
+            &CancelToken::new(),
+        );
+        outcome.result.unwrap();
+        assert_eq!(provider.requests().len(), 2);
+        assert_eq!(outcome.messages.last().unwrap().content, "完成");
+        assert_eq!(outcome.latest_usage.unwrap().prompt_tokens, 750);
     }
 
     #[test]
