@@ -264,8 +264,8 @@ private fun TimelineEventSlot(
     lineColor: Color,
     content: @Composable () -> Unit,
 ) {
-    Box(
-        Modifier.fillMaxWidth().drawBehind {
+    Column(
+        modifier = Modifier.fillMaxWidth().drawBehind {
             if (!isLast) {
                 val x = 11.5.dp.toPx()
                 val top = 31.5.dp.toPx()

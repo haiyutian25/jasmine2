@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import com.jasmine.core.designsystem.JasmineTheme
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -150,5 +151,28 @@ class ChatTimelineTest {
         show(tool("run_command", """{"command":"false"}""", "failed", ToolStatus.FAILED, durationMs = null))
         compose.onNodeWithText("运行命令").assertIsDisplayed()
         compose.onNodeWithText("失败").assertIsDisplayed()
+    }
+
+    @Test
+    fun expandedDetailPushesFollowingEventBelowInsteadOfOverlapping() {
+        val message = ChatMessageUi(
+            id = 1,
+            role = com.jasmine.domain.model.ChatRole.ASSISTANT,
+            toolCards = listOf(
+                tool("run_command", """{"command":"python example.py"}""", "0.2"),
+                tool("python_execute", """{"code":"print(3)"}""", "3"),
+            ),
+            isStreaming = false,
+        )
+        compose.setContent {
+            JasmineTheme {
+                Column(Modifier.padding(12.dp)) {
+                    ChatAssistantTimeline(message, onCopyResult = {})
+                }
+            }
+        }
+        val detailBounds = compose.onNodeWithText("$ python example.py").fetchSemanticsNode().boundsInRoot
+        val nextHeaderBounds = compose.onNodeWithText("运行 Python 脚本").fetchSemanticsNode().boundsInRoot
+        assertTrue(detailBounds.bottom <= nextHeaderBounds.top + 1f)
     }
 }
