@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -189,6 +190,38 @@ private fun buildTimelineEntries(message: ChatMessageUi): List<TimelineEntry> {
         if (added.add(card.snapshot.id)) entries += TimelineEntry.Compact(card)
     }
     return entries
+}
+
+@Composable
+internal fun ChatUserBubble(content: String, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.background.luminance() < 0.5f
+    val bubbleBg = if (dark) scheme.surfaceVariant else Color(0xFFEFF1FF)
+    val bubbleInk = if (dark) scheme.onSurface else Color(0xFF212334)
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = maxWidth * 0.86f)
+                .background(
+                    bubbleBg,
+                    RoundedCornerShape(
+                        topStart = 19.dp,
+                        topEnd = 19.dp,
+                        bottomEnd = 5.dp,
+                        bottomStart = 19.dp,
+                    ),
+                )
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+        ) {
+            Text(
+                text = content,
+                color = bubbleInk,
+                fontSize = 15.5.sp,
+                lineHeight = 24.8.sp,
+                letterSpacing = 0.02.sp,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1138,7 +1171,7 @@ private fun McpDataTable(table: DataTableModel, palette: ChatEventPalette) {
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             table.columns.forEachIndexed { index, column ->
                 Text(
-                    text = column,
+                    text = displayTableColumn(column),
                     modifier = Modifier.weight(1f).padding(horizontal = 3.dp),
                     color = palette.muted,
                     fontSize = 12.sp,
@@ -1159,7 +1192,7 @@ private fun McpDataTable(table: DataTableModel, palette: ChatEventPalette) {
                         else -> palette.ink
                     }
                     Text(
-                        text = value,
+                        text = formatTableValue(value),
                         modifier = Modifier.weight(1f).padding(horizontal = 3.dp),
                         color = color,
                         fontSize = 13.sp,
@@ -1176,6 +1209,17 @@ private fun McpDataTable(table: DataTableModel, palette: ChatEventPalette) {
         }
     }
 }
+
+private fun displayTableColumn(column: String): String = when (column.trim().lowercase()) {
+    "day", "date" -> "日期"
+    "new_users", "newusers", "users" -> "本期新增"
+    "prev", "previous", "prev_users", "before" -> "上期同期"
+    "change", "diff", "delta" -> "变化"
+    else -> column
+}
+
+private fun formatTableValue(value: String): String =
+    value.toLongOrNull()?.let { String.format(Locale.US, "%,d", it) } ?: value
 
 @Composable
 private fun WebDetail(card: ChatToolCardUi, presentation: ChatToolPresentation, palette: ChatEventPalette) {

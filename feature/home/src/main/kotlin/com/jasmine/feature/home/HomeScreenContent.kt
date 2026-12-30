@@ -962,34 +962,7 @@ private fun ChatMessageItem(
     onUiStateChange: (String) -> Unit,
 ) {
     if (message.role == ChatRole.USER) {
-        val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-        val bubbleBg = if (dark) MaterialTheme.colorScheme.surfaceVariant else Color(0xFFEFF1FF)
-        val bubbleInk = if (dark) MaterialTheme.colorScheme.onSurface else Color(0xFF212334)
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .widthIn(max = maxWidth * 0.86f)
-                    .background(
-                        bubbleBg,
-                        RoundedCornerShape(
-                            topStart = 19.dp,
-                            topEnd = 19.dp,
-                            bottomEnd = 5.dp,
-                            bottomStart = 19.dp,
-                        ),
-                    )
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-            ) {
-                Text(
-                    text = message.content,
-                    color = bubbleInk,
-                    fontSize = 15.5.sp,
-                    lineHeight = 24.8.sp,
-                    letterSpacing = 0.02.sp,
-                )
-            }
-        }
+        ChatUserBubble(message.content, Modifier.padding(bottom = 8.dp))
         return
     }
 
