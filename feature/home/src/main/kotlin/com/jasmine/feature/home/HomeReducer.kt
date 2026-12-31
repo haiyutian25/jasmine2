@@ -6,6 +6,7 @@ import com.jasmine.domain.model.ChatCompactionPhase
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatDeltaKind
 import com.jasmine.domain.model.ChatRole
+import com.jasmine.domain.model.isCompactCommand
 
 internal object HomeReducer {
     fun reduce(state: HomeUiState, mutation: HomeMutation): HomeUiState = when (mutation) {
@@ -23,9 +24,12 @@ internal object HomeReducer {
             attachments = if (mutation.source == SendSource.COMPOSER) emptyList() else state.attachments,
             isSending = true,
             error = null,
-            messages = state.messages +
-                ChatMessageUi(id = mutation.userId, role = ChatRole.USER, content = mutation.text) +
-                ChatMessageUi(id = mutation.assistantId, role = ChatRole.ASSISTANT, isStreaming = true),
+            messages = state.messages + buildList {
+                if (!mutation.text.isCompactCommand()) {
+                    add(ChatMessageUi(id = mutation.userId, role = ChatRole.USER, content = mutation.text))
+                }
+                add(ChatMessageUi(id = mutation.assistantId, role = ChatRole.ASSISTANT, isStreaming = true))
+            },
         )
         is HomeMutation.ChatDeltaReceived -> updateMessage(state, mutation.id) { message ->
             when (mutation.kind) {

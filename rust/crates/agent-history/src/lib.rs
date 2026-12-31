@@ -176,7 +176,10 @@ impl TurnBase {
     }
 
     fn matches_prefix(&self, messages: &[Message]) -> bool {
-        if self.count == 0 || messages.len() <= self.count {
+        // A reset can intentionally leave an empty model window over a nonempty transcript.
+        if (!self.compacted && (self.count == 0 || messages.len() == self.count))
+            || messages.len() < self.count
+        {
             return false;
         }
         Self::prefix_hash(&messages[..self.count]) == self.hash
@@ -410,16 +413,28 @@ impl ConversationStore {
     /// 运行时只提交已配对的工具组。序列化时借用快照，避免每次落盘深拷贝全部消息。
     pub fn save_turn_snapshot(&self, turn: &Turn, messages: &[Message]) -> Result<(), String> {
         let mut state = self.lock();
-        let base = turn.check(&state)?;
+        self.save_snapshot_locked(&mut state, turn, messages)
+    }
+
+    fn save_snapshot_locked(
+        &self,
+        state: &mut StoreState,
+        turn: &Turn,
+        messages: &[Message],
+    ) -> Result<(), String> {
+        let base = turn.check(state)?;
         if !base.matches_prefix(messages) {
             if base.compacted {
                 return Err("模型上下文与压缩检查点不一致，已保留完整会话记录".to_string());
             }
-            return self.save_locked(&mut state, &turn.id, messages).map(|_| ());
+            return self.save_locked(state, &turn.id, messages).map(|_| ());
         }
         let path = self.path_for(&turn.id);
         if !path.is_file() {
             return Err("会话文件已不存在".into());
+        }
+        if messages.len() == base.count && !path.with_extension("turn").exists() {
+            return Ok(());
         }
         let checkpoint = Checkpoint {
             base_count: base.transcript_count,
@@ -452,8 +467,17 @@ impl ConversationStore {
         mut messages: Vec<Message>,
     ) -> Result<Conversation, String> {
         let mut state = self.lock();
-        turn.check(&state)?;
+        let base = turn.check(&state)?;
         agent_protocol::message::repair_tool_history(&mut messages);
+        if base.compacted {
+            // 调用者持有的是当前模型窗口。沿用增量提交路径，避免用摘要或空窗口覆盖完整记录。
+            self.save_snapshot_locked(&mut state, turn, &messages)?;
+            let merged = read_conversation_file(&self.path_for(&turn.id))
+                .filter(|c| c.id == turn.id)
+                .ok_or_else(|| "回合检查点无法读取".to_string())?;
+            self.write_locked(&mut state, &merged)?;
+            return Ok(merged);
+        }
         self.save_locked(&mut state, &turn.id, messages)
     }
 
@@ -660,12 +684,24 @@ fn read_conversation_file(path: &Path) -> Option<Conversation> {
     let raw = fs::read(path).ok()?;
     let mut stored: Conversation = serde_json::from_slice(&raw).ok()?;
     agent_protocol::message::repair_tool_history(&mut stored.messages);
-    if stored
-        .compacted
-        .as_ref()
-        .is_some_and(|c| c.through > stored.messages.len())
-    {
-        return None;
+    if let Some(context) = &mut stored.compacted {
+        if context.through > stored.messages.len() {
+            return None;
+        }
+        // 在计算回合基线前移除旧版本只含元数据的助手占位和孤立工具项。
+        // 修复后的窗口需要重新估算用量，完整聊天记录和历史用量仍保留。
+        let original_len = context.replacement.len();
+        context.replacement.retain(|m| {
+            m.role != Role::Assistant
+                || !m.content.is_empty()
+                || !m.tool_calls.is_empty()
+                || !m.media.is_empty()
+                || m.reasoning_content.is_some()
+        });
+        agent_protocol::message::repair_tool_history(&mut context.replacement);
+        if original_len != context.replacement.len() {
+            context.usage_start = stored.context_usage.len();
+        }
     }
     match fs::read(path.with_extension("turn")) {
         Ok(raw) => {
@@ -707,7 +743,10 @@ pub fn validate_id(id: &str) -> bool {
 fn derive_title(messages: &[Message]) -> String {
     let title: String = messages
         .iter()
-        .find(|message| message.role == Role::User)
+        .find(|message| {
+            message.role == Role::User
+                && message.context.kind == agent_protocol::ContextKind::Ordinary
+        })
         .map(|message| {
             message
                 .content
@@ -728,7 +767,8 @@ fn display_message_count(messages: &[Message]) -> u32 {
     messages
         .iter()
         .filter(|message| {
-            message.role == Role::User
+            (message.role == Role::User
+                && message.context.kind == agent_protocol::ContextKind::Ordinary)
                 || (message.role == Role::Assistant && !message.content.trim().is_empty())
         })
         .count() as u32
@@ -908,6 +948,48 @@ mod tests {
     }
 
     #[test]
+    fn old_metadata_only_entries_do_not_reach_the_next_request() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let transcript = vec![Message::user("question"), Message::assistant("answer")];
+        store.save_messages(&id, transcript.clone()).unwrap();
+        let (turn, _) = store.begin_turn(&id).unwrap();
+        let retained = Message::user("keep");
+        store
+            .save_compaction(&turn, &[retained.clone(), Message::assistant("")])
+            .unwrap();
+        let path = store.path_for(&id);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        saved["compacted"]["replacement"][1]["context"] =
+            serde_json::json!({"obsolete": {"data": "unused"}});
+        saved["context_usage"] = serde_json::json!([ContextUsageFact {
+            id: "old".into(),
+            parent_id: None,
+            timestamp: 1,
+            context_tokens: 123,
+            usage_by_category: UsageByCategory::default(),
+            budget: None,
+        }]);
+        fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        drop(store);
+
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let (next, mut active) = store.begin_turn(&id).unwrap();
+        assert_eq!(active, [retained]);
+        assert!(next.initial_budget.is_none());
+        let restored = store.load(&id).unwrap();
+        assert_eq!(restored.messages, transcript);
+        assert_eq!(restored.context_usage[0].context_tokens, 123);
+        assert!(restored.current_usage().is_none());
+        active.push(Message::user("next"));
+        store.save_turn_snapshot(&next, &active).unwrap();
+        assert_eq!(store.begin_turn(&id).unwrap().1, active);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn compacted_window_and_transcript_survive_checkpoints_and_restart() {
         let dir = temp_dir();
         let store = ConversationStore::new(dir.clone()).unwrap();
@@ -965,6 +1047,99 @@ mod tests {
         assert_eq!(next.initial_budget, fact.budget);
         assert!(store.delete(&id));
         assert!(store.save_compaction(&next, &loaded).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_reset_survives_restart_and_never_replays_older_windows() {
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let mut transcript = vec![Message::user("第一条"), Message::assistant("上一轮")];
+        store.save_messages(&id, transcript.clone()).unwrap();
+        let (turn, _) = store.begin_turn(&id).unwrap();
+        store
+            .save_compaction(&turn, &[Message::user("旧摘要")])
+            .unwrap();
+        store
+            .append_turn_usage(
+                &turn,
+                ContextUsageFact {
+                    id: "usage".into(),
+                    parent_id: None,
+                    timestamp: 1,
+                    context_tokens: 111,
+                    usage_by_category: UsageByCategory::default(),
+                    budget: None,
+                },
+            )
+            .unwrap();
+        store.save_compaction(&turn, &[]).unwrap();
+        store.save_turn_snapshot(&turn, &[]).unwrap();
+        store.finish_turn(&turn).unwrap();
+        drop(store);
+
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let (next, mut active) = store.begin_turn(&id).unwrap();
+        assert!(active.is_empty());
+        assert!(next.initial_budget.is_none());
+        assert_eq!(store.load_context_usage(&id).unwrap().len(), 1);
+        assert_eq!(store.load(&id).unwrap().messages, transcript);
+        active.push(Message::user("换窗后的问题"));
+        store.save_turn_snapshot(&next, &active).unwrap();
+        drop(store);
+
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let (next, restored) = store.begin_turn(&id).unwrap();
+        assert_eq!(restored, active);
+        active.push(Message::assistant("新回答"));
+        store.save_turn_snapshot(&next, &active).unwrap();
+        transcript.extend_from_slice(&active);
+        let saved = store.save_turn(&next, active.clone()).unwrap();
+        assert_eq!(saved.messages, transcript);
+        assert_eq!(saved.into_active_messages(), active);
+        assert_eq!(store.list()[0].message_count, 4);
+        assert_eq!(store.list()[0].title, "第一条");
+        assert!(
+            store
+                .save_turn(&next, vec![Message::user("错误前缀")])
+                .is_err()
+        );
+        assert_eq!(store.load(&id).unwrap().messages, transcript);
+        store.save_compaction(&next, &[]).unwrap();
+        let saved = store.save_turn(&next, vec![]).unwrap();
+        assert_eq!(saved.messages, transcript);
+        assert!(saved.into_active_messages().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn special_context_round_trips_without_changing_visible_history() {
+        use agent_protocol::{ContextKind, ContextMetadata};
+
+        let dir = temp_dir();
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        let id = store.new_conversation_id();
+        let mut agent = Message::user("待处理");
+        agent.context.kind = ContextKind::Agent;
+        agent.context.pending = true;
+        let mut hook = Message::user("钩子");
+        hook.context.kind = ContextKind::Hook;
+        let mut pinned = Message::user("真实问题");
+        pinned.context = ContextMetadata::pinned();
+        let mut tool = Message::standalone_tool_output("workspace", "活动上下文");
+        tool.context.kind = ContextKind::Additional;
+        let transcript = vec![agent.clone(), hook, tool.clone(), pinned.clone()];
+        store.save_messages(&id, transcript.clone()).unwrap();
+        let (turn, _) = store.begin_turn(&id).unwrap();
+        let retained = vec![agent, tool, pinned];
+        store.save_compaction(&turn, &retained).unwrap();
+        drop(store);
+        let store = ConversationStore::new(dir.clone()).unwrap();
+        assert_eq!(store.list()[0].title, "真实问题");
+        assert_eq!(store.list()[0].message_count, 1);
+        assert_eq!(store.load(&id).unwrap().messages, transcript);
+        assert_eq!(store.begin_turn(&id).unwrap().1, retained);
         let _ = fs::remove_dir_all(dir);
     }
 

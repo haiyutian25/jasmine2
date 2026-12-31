@@ -13,3 +13,8 @@ agent-models = { workspace = true }
 serde_json = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true }
+sha2 = { workspace = true }
+base64 = "0.22"
+imagesize = { version = "0.15", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+symphonia = { version = "0.6", default-features = false, features = ["isomp4", "mkv", "mp3", "ogg", "wav"] }
+symphonia-common = "0.6"

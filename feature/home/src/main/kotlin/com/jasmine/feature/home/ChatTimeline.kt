@@ -775,8 +775,8 @@ private fun SelectionDivider(palette: ChatEventPalette) {
 private fun SelectionPre(
     text: String,
     palette: ChatEventPalette,
-    color: Color = palette.ink,
     modifier: Modifier = Modifier,
+    color: Color = palette.ink,
 ) {
     Text(
         text = text,

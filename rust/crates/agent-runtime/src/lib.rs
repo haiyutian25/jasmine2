@@ -1,6 +1,7 @@
 //! 运行时：消费 FFI 传入的同一份装配产物字节，驱动 ReAct 循环、工具调度、权限强制与取消。
 
 pub mod compact;
+pub mod compact_media;
 pub mod context_budget;
 pub mod provider;
 pub mod registry;

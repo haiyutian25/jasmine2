@@ -15,6 +15,7 @@ use agent_models::{
     CustomModel, is_model_tool_capable, prepare_chat_completions_body, resolve_max_output_tokens,
     resolve_model_temperature,
 };
+use agent_protocol::error::{AudioInputErrorKind, UNKNOWN_INPUT_FILE};
 use agent_protocol::{Message, ProviderError, ProviderProtocol, RetryPolicy, TokenUsage, ToolCall};
 use agent_protocols::openai::chat::ChatUsage;
 use agent_protocols::openai::{OpenAiApi, chat, responses};
@@ -97,6 +98,11 @@ pub trait ModelProvider: Send + Sync {
         cancel: &CancelToken,
         sink: &mut dyn ChatSink,
     ) -> Result<ChatResponse, ProviderError>;
+
+    /// Identifies the service that validated an uploaded recording.
+    fn audio_scope(&self) -> Option<String> {
+        None
+    }
 }
 
 enum ProviderExecutor {
@@ -345,6 +351,24 @@ impl HttpProvider {
 }
 
 impl ModelProvider for HttpProvider {
+    fn audio_scope(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        if self.protocol != ProviderProtocol::OpenAi || self.openai_api != OpenAiApi::Responses {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"jasmine.responses.audio.v1\0");
+        hash.update(responses::endpoint(&self.base_url).as_bytes());
+        hash.update([0]);
+        hash.update(self.api_key.as_bytes());
+        let mut scope = String::with_capacity(64);
+        for byte in hash.finalize() {
+            write!(scope, "{byte:02x}").expect("writing to a string cannot fail");
+        }
+        Some(scope)
+    }
+
     fn complete(
         &self,
         request: &ChatRequest<'_>,
@@ -450,7 +474,11 @@ impl HttpProvider {
                             answer.retries = retries;
                             return Ok(answer);
                         }
-                        Err(error) if emitted || streams >= self.retry.stream_max_retries => {
+                        Err(error)
+                            if emitted
+                                || error.token_usage().is_some()
+                                || streams >= self.retry.stream_max_retries =>
+                        {
                             return Err(error);
                         }
                         Err(error) => {
@@ -1422,6 +1450,20 @@ fn classify_transport_error(error: TransportError) -> ProviderError {
 /// 对齐 codex `api_bridge::map_api_error`：HTTP 错误体先按 provider error JSON 分类，
 /// 无法识别时再回退到状态码语义。
 fn classify_http_error(status: u16, body: &str, retry_after_ms: Option<u64>) -> ProviderError {
+    if status == 404
+        && (body.trim() == UNKNOWN_INPUT_FILE
+            || serde_json::from_str::<Value>(body)
+                .ok()
+                .is_some_and(|response| {
+                    response.pointer("/error/message").and_then(Value::as_str)
+                        == Some(UNKNOWN_INPUT_FILE)
+                }))
+    {
+        return ProviderError::Http {
+            status,
+            body: UNKNOWN_INPUT_FILE.into(),
+        };
+    }
     if let Some(error) = parse_provider_error_body(status, body, retry_after_ms) {
         return error;
     }
@@ -1476,6 +1518,11 @@ fn classify_provider_error_fields(
     status_text: Option<&str>,
     retry_after_ms: Option<u64>,
 ) -> Option<ProviderError> {
+    if matches!(status, None | Some(400)) {
+        if let Some(kind) = code.and_then(|code| audio_input_error_kind(code, &message)) {
+            return Some(ProviderError::InvalidAudioInput { kind, message });
+        }
+    }
     let code_lower = code.unwrap_or_default().to_ascii_lowercase();
     let kind_lower = kind.unwrap_or_default().to_ascii_lowercase();
     let status_lower = status_text.unwrap_or_default().to_ascii_lowercase();
@@ -1554,6 +1601,46 @@ fn classify_provider_error_fields(
         return Some(ProviderError::InvalidRequest(message));
     }
     None
+}
+
+// Responses uses audio_too_large for both a single recording and a combined
+// limit. An ambiguous error must never authorize dropping a recording.
+fn audio_input_error_kind(code: &str, message: &str) -> Option<AudioInputErrorKind> {
+    use AudioInputErrorKind::*;
+    match code {
+        "audio_too_short"
+        | "invalid_audio"
+        | "invalid_audio_data"
+        | "invalid_audio_format"
+        | "missing_audio_sample_rate" => return Some(Recording),
+        "audio_too_large" => {}
+        _ => return None,
+    }
+    let positive = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0);
+    let message = message.trim();
+    Some(match message {
+        "The combined audio input is too large." => CombinedTooLarge,
+        "The audio input is too long." => RecordingTooLong,
+        "The audio input is too large." => Recording,
+        _ if message
+            .strip_prefix("Audio duration ")
+            .and_then(|s| s.strip_suffix('.'))
+            .and_then(|s| s.split_once(" exceeds maximum duration of "))
+            .and_then(|(duration, limit)| positive(duration).zip(positive(limit)))
+            .is_some_and(|(duration, limit)| duration > limit) =>
+        {
+            RecordingTooLong
+        }
+        _ if message
+            .strip_prefix("Audio must be less than ")
+            .and_then(|s| s.strip_suffix(" MB in size."))
+            .and_then(positive)
+            .is_some() =>
+        {
+            Recording
+        }
+        _ => UnknownSizeLimit,
+    })
 }
 
 /// 对齐 codex `responses_error::try_parse_retry_delay`：仅从限流消息里解析
@@ -2738,5 +2825,81 @@ mod tests {
     mod regressions {
         use super::*;
         include!("provider_regressions.rs");
+    }
+    #[test]
+    fn precise_audio_error_classification_for_http_and_streams() {
+        use AudioInputErrorKind::*;
+        for (code, message, expected) in [
+            (
+                "audio_too_large",
+                "The combined audio input is too large.",
+                CombinedTooLarge,
+            ),
+            (
+                "audio_too_large",
+                "The combined audio input is too large. Retry later.",
+                UnknownSizeLimit,
+            ),
+            (
+                "audio_too_large",
+                "Audio duration 1260.01 exceeds maximum duration of 1200.0.",
+                RecordingTooLong,
+            ),
+            (
+                "audio_too_large",
+                "Audio duration NaN exceeds maximum duration of 1200.0.",
+                UnknownSizeLimit,
+            ),
+            (
+                "audio_too_large",
+                "Audio must be less than 100.0 MB in size.",
+                Recording,
+            ),
+            (
+                "invalid_audio",
+                "The combined audio input is too large.",
+                Recording,
+            ),
+        ] {
+            let error = json!({"code":code,"message":message});
+            let body = json!({"error":error}).to_string();
+            let failed = json!({"type":"response.failed","response":{"error":error}}).to_string();
+            let nested = json!({"type":"error","error":error}).to_string();
+            let p = responses_provider(
+                MockTransport::new(vec![
+                    MockOutcome::Sse(responses_sse(&[&failed])),
+                    MockOutcome::Sse(responses_sse(&[&nested])),
+                ]),
+                None,
+            );
+            for e in [
+                classify_http_error(400, &body, None),
+                p.complete(
+                    &request(),
+                    &CancelToken::new(),
+                    &mut RecordingSink::default(),
+                )
+                .unwrap_err(),
+                p.complete(
+                    &request(),
+                    &CancelToken::new(),
+                    &mut RecordingSink::default(),
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(e, ProviderError::InvalidAudioInput { kind, .. } if kind == expected)
+                );
+            }
+            assert!(!matches!(
+                classify_http_error(503, &body, None),
+                ProviderError::InvalidAudioInput { .. }
+            ));
+        }
+        let unknown_file = json!({"error":{"message":UNKNOWN_INPUT_FILE}}).to_string();
+        assert!(classify_http_error(404, &unknown_file, None).is_unknown_file());
+        assert!(classify_http_error(404, UNKNOWN_INPUT_FILE, None).is_unknown_file());
+        assert!(!classify_http_error(400, &unknown_file, None).is_unknown_file());
+        assert!(!classify_http_error(404, "not found", None).is_unknown_file());
     }
 }

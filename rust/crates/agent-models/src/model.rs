@@ -31,6 +31,38 @@ pub struct ModelContextWindow {
     pub default_length: Option<i64>,
 }
 
+/// Ignore obsolete options when loading a previously saved model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompactionSettings {
+    pub token_budget: bool,
+    pub retain_client_developer_messages: bool,
+    pub retain_client_tool_outputs: bool,
+    pub post_turn_compact_threshold_percent: u8,
+}
+
+impl Default for CompactionSettings {
+    fn default() -> Self {
+        Self {
+            token_budget: false,
+            retain_client_developer_messages: false,
+            retain_client_tool_outputs: true,
+            post_turn_compact_threshold_percent: 0,
+        }
+    }
+}
+
+impl CompactionSettings {
+    pub fn validate(&self) -> Result<(), ModelConfigError> {
+        if self.post_turn_compact_threshold_percent > 100 {
+            return Err(ModelConfigError::InvalidModel(
+                "压缩阈值不在有效范围内".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// 自定义模型条目。
 ///
 /// 字段顺序与原始规范化输出一致；未设置的字段序列化时省略，保证写回 `models.json`
@@ -57,6 +89,10 @@ pub struct CustomModel {
     pub supports_tool_call: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_images: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -171,6 +207,15 @@ pub fn normalize_local_custom_model(value: &Value) -> Result<CustomModel, ModelC
         }
     }
 
+    let compaction: Option<CompactionSettings> = object
+        .get("compaction")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| ModelConfigError::InvalidModel("压缩配置格式错误".into()))?;
+    if let Some(settings) = &compaction {
+        settings.validate()?;
+    }
     Ok(CustomModel {
         id,
         name: trimmed_nonempty(object, "name"),
@@ -182,6 +227,8 @@ pub fn normalize_local_custom_model(value: &Value) -> Result<CustomModel, ModelC
         temperature: object.get("temperature").and_then(Value::as_f64),
         supports_tool_call: bool_field(object, "supportsToolCall"),
         supports_images: bool_field(object, "supportsImages"),
+        supports_audio: bool_field(object, "supportsAudio"),
+        compaction,
         supports_reasoning: bool_field(object, "supportsReasoning"),
         only_reasoning: bool_field(object, "onlyReasoning"),
         reasoning,

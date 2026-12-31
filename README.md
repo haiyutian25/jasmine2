@@ -94,5 +94,6 @@ cargo run --locked -p uniffi-bindgen -- generate --metadata-no-deps --no-format 
 - 附件目前是标签模拟，未接入系统照片/文件选择器；模拟预览页的联网搜索、终端、diff 为演示动画，实际会话只渲染 Rust Agent 返回的正文、思考与工具调用/结果。
 - Rust 通过 OpenAI Chat Completions、OpenAI Responses、Claude 和 Gemini 的结构化字段发送工具定义。当前会话需要流式模型。请求携带当前模型上下文，工具结果经隔离后完整回传。
 - 配置了模型窗口时，Rust 默认在预计用量达到窗口的 90% 时自动压缩上下文。未配置窗口时，仍可在供应商报告输入超限后压缩已有历史。摘要由当前模型生成，会产生额外的模型用量。聊天记录完整保留，新问题原样发送。详见[上下文预算与自动压缩](docs/adr/agent-loop-v2.md#上下文预算与自动压缩)。
+- 在已有对话中单独发送 `/compact` 可手动压缩。命令不会发给模型或写入聊天记录。默认通过普通对话请求生成摘要。启用[预算换窗](docs/adr/agent-loop-v2.md#手动压缩与预算换窗)后，应用在本机重建模型窗口，保留固定消息和必要上下文，不请求摘要。
 - Rust 不限制工具参数大小、单批调用数、工具轮数或模型调用次数。模型可以持续调用工具，直到给出回答、会话取消或发生错误。并行度和单工具超时见 [loop-react 清单](rust/crates/loops/loop-react/module.toml)。工具执行和接口迁移详见 [Agent Loop 装配与运行策略](docs/adr/agent-loop-v2.md)。
 - 架构规范见 `Android_现代化应用架构设计规范_修订版V3.md`；架构校验配置位于 `build-logic/architecture/` 与 `architecture/`。

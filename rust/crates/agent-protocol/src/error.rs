@@ -13,6 +13,17 @@ pub enum RetryPolicy {
     Backoff,
 }
 
+/// Only a confirmed aggregate limit permits evicting historical clips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum AudioInputErrorKind {
+    CombinedTooLarge,
+    RecordingTooLong,
+    Recording,
+    UnknownSizeLimit,
+}
+
+pub const UNKNOWN_INPUT_FILE: &str = "Invalid input: Unknown `file_id` in input content.";
+
 /// 供应商错误。所有变体都是可序列化文本，便于跨 FFI 边界传递与上报。
 #[derive(Debug, Clone, Error, Deserialize)]
 pub enum ProviderError {
@@ -47,6 +58,11 @@ pub enum ProviderError {
     },
     #[error("invalid request to provider: {0}")]
     InvalidRequest(String),
+    #[error("invalid audio input: {message}")]
+    InvalidAudioInput {
+        kind: AudioInputErrorKind,
+        message: String,
+    },
     #[error("stream error: {0}")]
     Stream(String),
     #[error("failed to decode provider response: {0}")]
@@ -77,6 +93,7 @@ impl ProviderError {
             | ProviderError::ContentPolicyViolation(_)
             | ProviderError::ResponseIncomplete { .. }
             | ProviderError::InvalidRequest(_)
+            | ProviderError::InvalidAudioInput { .. }
             | ProviderError::Decode(_)
             | ProviderError::Runtime(_)
             | ProviderError::Cancelled => RetryPolicy::Never,
@@ -98,5 +115,29 @@ impl ProviderError {
             ProviderError::ResponseIncomplete { usage, .. } => *usage,
             _ => None,
         }
+    }
+
+    pub fn is_combined_audio_limit(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidAudioInput {
+                kind: AudioInputErrorKind::CombinedTooLarge,
+                ..
+            }
+        )
+    }
+
+    pub fn is_rejected_recording(&self) -> bool {
+        matches!(
+            self,
+            Self::InvalidAudioInput {
+                kind: AudioInputErrorKind::Recording | AudioInputErrorKind::RecordingTooLong,
+                ..
+            }
+        )
+    }
+
+    pub fn is_unknown_file(&self) -> bool {
+        matches!(self, Self::Http { status: 404, body } if body.trim() == UNKNOWN_INPUT_FILE)
     }
 }

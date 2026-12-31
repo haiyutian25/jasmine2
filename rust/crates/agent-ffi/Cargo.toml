@@ -23,6 +23,7 @@ agent-usage = { workspace = true }
 agent-protocol = { workspace = true }
 agent-transport = { workspace = true }
 agent-protocols = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 uniffi = { workspace = true }

@@ -85,9 +85,16 @@ impl ResponseStreamEvent {
                         .unwrap_or_else(|| "response.failed".to_owned()),
                 )
             }
-            StreamEvent::Error { message, code } => Some(
-                message
-                    .clone()
+            StreamEvent::Error {
+                message,
+                code,
+                error,
+            } => Some(
+                error
+                    .as_ref()
+                    .and_then(|e| e.message.clone())
+                    .or_else(|| message.clone())
+                    .or_else(|| error.as_ref().and_then(|e| e.code.clone()))
                     .or_else(|| code.clone())
                     .unwrap_or_else(|| "error".to_owned()),
             ),
@@ -103,7 +110,10 @@ impl ResponseStreamEvent {
                 .and_then(|value| value.error.as_ref())
                 .and_then(|error| error.code.clone())
                 .or_else(|| code.clone()),
-            StreamEvent::Error { code, .. } => code.clone(),
+            StreamEvent::Error { code, error, .. } => error
+                .as_ref()
+                .and_then(|e| e.code.clone())
+                .or_else(|| code.clone()),
             _ => None,
         }
     }

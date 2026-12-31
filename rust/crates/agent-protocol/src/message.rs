@@ -1,3 +1,4 @@
+use crate::{ContextKind, ContextMetadata, MediaPart};
 use serde::{Deserialize, Serialize};
 
 /// 对话参与者角色，序列化为 OpenAI 兼容的小写字符串。
@@ -40,6 +41,12 @@ pub struct ToolCall {
 pub struct Message {
     pub role: Role,
     pub content: String,
+    /// Attachments follow the text in order. Each owns its transcript so
+    /// duplicate file IDs or repeated clips never share a transcript slot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<MediaPart>,
+    #[serde(default, skip_serializing_if = "ContextMetadata::is_default")]
+    pub context: ContextMetadata,
     pub timestamp_ms: u64,
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
@@ -61,6 +68,8 @@ impl Message {
         Self {
             role,
             content: content.into(),
+            media: Vec::new(),
+            context: ContextMetadata::default(),
             timestamp_ms: now_millis(),
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -96,6 +105,55 @@ impl Message {
         message.tool_call_id = Some(tool_call_id.into());
         message
     }
+
+    /// A named client output is not the reply to a model-generated call.
+    pub fn standalone_tool_output(name: impl Into<String>, content: impl Into<String>) -> Self {
+        let mut message = Self::new(Role::Tool, content);
+        message.context = ContextMetadata {
+            kind: ContextKind::ToolOutput,
+            key: Some(name.into()),
+            client_authored: true,
+            ..Default::default()
+        };
+        message
+    }
+
+    pub fn is_standalone_tool_output(&self) -> bool {
+        self.role == Role::Tool
+            && self.tool_call_id.is_none()
+            && matches!(
+                self.context.kind,
+                ContextKind::ToolOutput | ContextKind::Additional
+            )
+            && self
+                .context
+                .key
+                .as_ref()
+                .is_some_and(|name| !name.trim().is_empty())
+    }
+
+    /// Harness notices belong to the preceding user message or tool output.
+    /// Client-authored lookalikes keep their own retention policy.
+    pub fn is_resize_notice(&self) -> bool {
+        if self.context.client_authored
+            || self.context.retain_across_windows.is_some()
+            || !self.media.is_empty()
+            || self.role != Role::System
+        {
+            return false;
+        }
+        const OPEN: &str = "<image_resize_notice>";
+        const CLOSE: &str = "</image_resize_notice>";
+        let text = self.content.trim();
+        self.context.kind == ContextKind::ResizeNotice
+            || (self.context.kind == ContextKind::Developer
+                && text
+                    .get(..OPEN.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(OPEN))
+                && text
+                    .get(text.len().saturating_sub(CLOSE.len())..)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(CLOSE)))
+    }
 }
 
 /// 单调性无关，仅用于展示与日志对齐；取不到系统时间时退化为 0。
@@ -117,7 +175,8 @@ pub fn repair_tool_history(messages: &mut Vec<Message>) {
     }
     let mut iter = std::mem::take(messages).into_iter().peekable();
     while let Some(mut message) = iter.next() {
-        if message.role == Role::Tool {
+        if message.role == Role::Tool && !message.is_standalone_tool_output() {
+            iter.next_if(Message::is_resize_notice);
             continue;
         }
         if message.role != Role::Assistant || message.tool_calls.is_empty() {
@@ -126,9 +185,12 @@ pub fn repair_tool_history(messages: &mut Vec<Message>) {
         }
 
         let mut results = std::collections::HashMap::new();
-        while let Some(result) = iter.next_if(|m| m.role == Role::Tool) {
+        while let Some(result) =
+            iter.next_if(|m| m.role == Role::Tool && !m.is_standalone_tool_output())
+        {
+            let notice = iter.next_if(Message::is_resize_notice);
             if let Some(id) = result.tool_call_id.clone() {
-                results.entry(id).or_insert(result);
+                results.entry(id).or_insert((result, notice));
             }
         }
         let mut paired = Vec::new();
@@ -136,13 +198,17 @@ pub fn repair_tool_history(messages: &mut Vec<Message>) {
             if call.id.trim().is_empty() {
                 return false;
             }
-            if let Some(result) = results.remove(&call.id) {
+            if let Some((result, notice)) = results.remove(&call.id) {
                 paired.push(result);
+                paired.extend(notice);
                 return true;
             }
             false
         });
-        if !message.tool_calls.is_empty() || !message.content.is_empty() {
+        if !message.tool_calls.is_empty()
+            || !message.content.is_empty()
+            || !message.media.is_empty()
+        {
             messages.push(message);
             messages.extend(paired);
         }
@@ -167,6 +233,26 @@ mod tests {
     fn constructors_keep_role() {
         assert_eq!(Message::user("hi").role, Role::User);
         assert_eq!(Message::assistant("yo").role, Role::Assistant);
+    }
+
+    #[test]
+    fn named_output_ends_a_call_group_and_survives_history_repair() {
+        let named = Message::standalone_tool_output("report", "client result");
+        let mut messages = vec![
+            Message::assistant_with_tool_calls(
+                "",
+                vec![ToolCall {
+                    id: "a".into(),
+                    name: "report".into(),
+                    arguments: "{}".into(),
+                }],
+            ),
+            named.clone(),
+            Message::tool_result("a", "out of order"),
+            Message::standalone_tool_output("", "malformed"),
+        ];
+        repair_tool_history(&mut messages);
+        assert_eq!(messages, [named]);
     }
 
     #[test]

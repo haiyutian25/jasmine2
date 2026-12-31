@@ -64,8 +64,8 @@ pub fn build_body_with_tools_and_reasoning(
         .iter()
         .map(|message| {
             let mut value = json!({
-                "role": message.role.as_str(),
-                "content": message.content,
+                "role": crate::media::input_role(message).as_str(),
+                "content": crate::media::chat_content(message),
             });
             if !message.tool_calls.is_empty() {
                 let calls: Vec<Value> = message

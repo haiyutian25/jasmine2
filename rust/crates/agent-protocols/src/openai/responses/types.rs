@@ -77,6 +77,8 @@ pub(crate) enum StreamEvent {
     #[serde(rename = "error")]
     Error {
         #[serde(default)]
+        error: Option<ResponseError>,
+        #[serde(default)]
         message: Option<String>,
         #[serde(default)]
         code: Option<String>,

@@ -1,5 +1,6 @@
 package com.jasmine.domain.repository
 
+import com.jasmine.domain.model.ChatContextInput
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
@@ -28,11 +29,13 @@ interface AgentChatRepository {
      * @param conversationId 会话 ID；为空时由 Rust 新建会话并通过
      *   [ChatStreamEvent.ConversationStarted] 回传新 ID。
      * @param message 当前用户输入。
+     * @param input 可选的宿主附件、固定选项及特殊上下文，独立于可见正文。
      */
     fun stream(
         conversationId: String?,
         message: String,
         config: ChatProviderConfig,
+        input: ChatContextInput = ChatContextInput(),
     ): Flow<ChatStreamEvent>
 
     /** 读取 Rust 侧保存的历史会话列表。 */

@@ -176,17 +176,23 @@ pub fn approximate_tokens(bytes: usize) -> i64 {
 }
 
 fn estimate_message_bytes(message: &Message) -> usize {
-    let mut bytes = message.content.len() + message.tool_call_id.as_deref().map_or(0, str::len);
+    let mut bytes = message
+        .content
+        .len()
+        .saturating_add(message.tool_call_id.as_deref().map_or(0, str::len));
+    if message.is_standalone_tool_output() {
+        bytes = bytes.saturating_add(message.context.key.as_deref().map_or(0, str::len));
+    }
     if let Some(reasoning) = message.reasoning_content.as_deref() {
         bytes = bytes.saturating_add(reasoning.len());
     }
     for call in &message.tool_calls {
         bytes = bytes
-            .saturating_add(call.id.len())
+            .saturating_add("functions".len())
             .saturating_add(call.name.len())
             .saturating_add(call.arguments.len());
     }
-    bytes.saturating_add(16)
+    bytes.saturating_add(crate::compact_media::estimate_media_bytes(message))
 }
 
 pub(crate) fn estimate_message_tokens(message: &Message) -> i64 {

@@ -1,9 +1,12 @@
 //! 会话执行：ReAct 循环、工具调度、参数校验、能力推导与权限强制、取消、输出隔离。
 
+mod compaction;
+
 use crate::compact::{
-    CompactionEvent, CompactionPhase, CompactionReason, SUMMARIZATION_PROMPT,
-    build_compacted_history, format_summary_text,
+    CompactionEvent, CompactionPhase, CompactionReason, RetentionPolicy, SUMMARIZATION_PROMPT,
+    build_compacted_history_after_retry, format_summary_text,
 };
+use crate::compact_media;
 use crate::context_budget::{
     ContextBudgetPolicy, ContextWindowTokenStatus, estimate_message_tokens, estimate_request_tokens,
 };
@@ -13,7 +16,8 @@ use crate::scheduler::{ToolOutcome, ToolScheduler};
 use agent_core::artifact::FORMAT_VERSION;
 use agent_core::tool::UI_REFERENCE;
 use agent_core::{Artifact, CancelToken, ToolSpec};
-use agent_protocol::{LoopMetrics, Role};
+use agent_protocol::context::AudioRoute;
+use agent_protocol::{ContextKind, LoopMetrics, Role};
 use agent_protocol::{
     Message, ProviderError, ProviderProtocol, TokenUsage, ToolCall, TurnMetrics, TurnObserver,
     now_millis,
@@ -82,6 +86,13 @@ pub trait HistorySink: Send + Sync {
     /// 替换模型上下文。持久化实现可独立保留用户可见的对话。
     fn on_compacted(&self, messages: &[Message]) {
         self.on_messages(messages);
+    }
+
+    /// Publish a replacement before resuming inference. A stale turn or failed
+    /// write must not report successful adoption or continue with a short view.
+    fn commit_context(&self, messages: &[Message]) -> Result<(), RuntimeError> {
+        self.on_compacted(messages);
+        Ok(())
     }
 }
 
@@ -198,9 +209,36 @@ pub struct RuntimeConfig {
     pub context_budget: ContextBudgetPolicy,
     /// 压缩提示词覆盖；为空时使用 codex 的 `SUMMARIZATION_PROMPT`。
     pub compact_prompt: Option<String>,
+    pub compaction: agent_models::CompactionSettings,
+    /// Structured, host-provided input. User text cannot create history annotations.
+    pub input_media: Vec<agent_protocol::MediaPart>,
+    pub pin_input: bool,
+    pub input_context: Vec<Message>,
 }
 
 impl RuntimeConfig {
+    fn modalities(&self) -> (bool, bool) {
+        let model = self.model_config.as_ref();
+        (
+            model.and_then(|m| m.supports_images).unwrap_or(true),
+            model.and_then(|m| m.supports_audio).unwrap_or(false),
+        )
+    }
+
+    fn retention(&self) -> RetentionPolicy {
+        RetentionPolicy {
+            retain_client_developer_messages: self.compaction.retain_client_developer_messages,
+            retain_client_tool_outputs: self.compaction.retain_client_tool_outputs,
+        }
+    }
+
+    fn manual(&self, text: &str) -> bool {
+        text.trim() == "/compact"
+            && self.input_media.is_empty()
+            && self.input_context.is_empty()
+            && !self.pin_input
+    }
+
     /// 上下文窗口预算：显式覆盖优先，否则使用模型配置推导的输入上下文长度。
     pub fn resolved_context_window(&self) -> Option<i64> {
         self.context_window_tokens
@@ -283,6 +321,10 @@ pub fn check_session_ready(
     artifact: &Artifact,
     config: &RuntimeConfig,
 ) -> Result<(), RuntimeError> {
+    config
+        .compaction
+        .validate()
+        .map_err(|e| RuntimeError::new("E_MODEL_CONFIG", e.to_string()))?;
     let Some(model) = &artifact.runtime.model_decl else {
         return Err(RuntimeError::new(
             "E_NO_MODEL",
@@ -735,7 +777,7 @@ impl Session<'_> {
             self.config.tool_timeout_ms,
         );
         // 语法参考只供当前用户轮次使用。普通请求不继承上轮查阅的文档。
-        messages.retain(|m| m.role != Role::System);
+        messages.retain(|m| m.role != Role::System || !m.context.is_default());
         messages.reserve(2);
         messages.insert(
             0,
@@ -751,7 +793,32 @@ impl Session<'_> {
             accum.prefill_input_tokens = self.config.initial_prefill_input_tokens;
         }
         // 先保存原始输入。首个正式请求前只压缩旧历史，不能截断或改写待处理的问题。
-        messages.push(Message::user(user_prompt));
+        if self.config.manual(user_prompt) {
+            if messages.len() == 1 {
+                return Err(Failure::runtime(RuntimeError::new(
+                    "E_EMPTY_CONTEXT",
+                    "当前没有可压缩的上下文",
+                )));
+            }
+            return self.compact_history(
+                messages,
+                messages.len(),
+                tools,
+                accum,
+                CompactionReason::Manual,
+            );
+        }
+        let mut input = Message::user(user_prompt);
+        input.media.clone_from(&self.config.input_media);
+        if self.config.pin_input {
+            input.context = agent_protocol::ContextMetadata::pinned();
+        }
+        messages.extend_from_slice(&self.config.input_context);
+        messages.push(input);
+        let mut protected = agent_protocol::context::deduplicate_active_context(
+            messages,
+            self.config.input_context.len() + 1,
+        );
         notify_history(messages, self.history_sink);
 
         let mut state = LoopState::AwaitModel;
@@ -760,52 +827,103 @@ impl Session<'_> {
             ensure_active(self.cancel)?;
             state = match state {
                 LoopState::AwaitModel => {
-                    let pending = usize::from(accum.tool_rounds == 0);
-                    let end = messages.len() - pending;
-                    let can_compact = end > 1;
-                    let mut compacted = false;
-                    if can_compact && self.should_auto_compact(accum, messages, tools, end) {
-                        self.compact_history(
+                    let mut audio_retries = 0;
+                    let pending = if accum.tool_rounds == 0 { protected } else { 0 };
+                    let mut compacted =
+                        self.auto_compact(messages, pending, tools, accum, false)?;
+                    let audio_route = self.audio_route();
+                    let budget_audio = audio_route.is_some();
+                    if budget_audio
+                        && compact_media::trim_audio(
                             messages,
-                            end,
-                            tools,
-                            accum,
-                            CompactionReason::Budget,
-                        )?;
-                        compacted = true;
+                            messages.len().saturating_sub(protected).max(1),
+                        )
+                    {
+                        self.commit_projection(messages, accum)?;
                     }
-                    // 同一模型步骤只允许一次压缩。工具提交后才有新的可压缩内容。
                     let assistant = loop {
                         ensure_active(self.cancel)?;
+                        let projected = self.project(messages);
                         let request = ChatRequest {
-                            messages,
+                            messages: &projected,
                             tools,
                             reasoning_effort: self.config.reasoning_effort.as_deref(),
                         };
                         match self.await_model(&request, accum, &mut metrics) {
                             Ok(assistant) => break assistant,
-                            Err(failure)
-                                if can_compact
+                            Err(failure) => {
+                                let end = messages.len().saturating_sub(pending);
+                                let from = messages.len().saturating_sub(protected).max(1);
+                                // Do not retry the user request without a rejected recording.
+                                // Keep the transcript intact, fix future requests and surface
+                                // this turn's failure instead of answering a different question.
+                                if budget_audio
+                                    && let Some(id) = compact_media::rejected_file(
+                                        &failure.provider,
+                                        &projected,
+                                        audio_route.as_ref(),
+                                    )
+                                    .map(str::to_owned)
+                                {
+                                    compact_media::omit_file(messages, &id);
+                                    self.commit_projection(messages, accum)?;
+                                    return Err(failure);
+                                }
+                                if budget_audio
+                                    && compact_media::discard_rejected_inline(
+                                        &failure.provider,
+                                        messages,
+                                        from,
+                                    )
+                                {
+                                    self.commit_projection(messages, accum)?;
+                                    return Err(failure);
+                                } else if budget_audio
+                                    && compact_media::retry_audio(
+                                        &failure.provider,
+                                        &mut audio_retries,
+                                        messages,
+                                        from,
+                                    )
+                                {
+                                    self.commit_projection(messages, accum)?;
+                                } else if end > 1
                                     && !compacted
+                                    && !self.config.compaction.token_budget
                                     && matches!(
                                         failure.provider,
                                         ProviderError::ContextWindowExceeded(_)
-                                    ) =>
-                            {
+                                    )
+                                {
+                                    self.compact_history(
+                                        messages,
+                                        end,
+                                        tools,
+                                        accum,
+                                        CompactionReason::ContextLimit,
+                                    )?;
+                                    compacted = true;
+                                } else {
+                                    return Err(failure);
+                                }
                                 self.report_loop(&metrics, false);
                                 metrics = LoopMetrics::default();
-                                self.compact_history(
-                                    messages,
-                                    end,
-                                    tools,
-                                    accum,
-                                    CompactionReason::ContextLimit,
-                                )?;
-                                compacted = true;
                             }
-                            Err(failure) => return Err(failure),
                         }
                     };
+                    // Summary requests neither deliver mail nor confirm uploads.
+                    let mut changed = audio_route
+                        .as_ref()
+                        .is_some_and(|route| compact_media::confirm_files(messages, route));
+                    for m in messages.iter_mut() {
+                        if m.context.kind == ContextKind::Agent && m.context.pending {
+                            m.context.pending = false;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.commit_replacement(messages)?;
+                    }
                     if assistant.tool_calls.is_empty() {
                         LoopState::Finish(assistant)
                     } else {
@@ -860,6 +978,7 @@ impl Session<'_> {
                         message.tool_truncated = Some(false);
                         messages.push(message);
                     }
+                    protected = outcomes.len();
                     notify_history(messages, self.history_sink);
                     for (call, outcome) in messages[index].tool_calls.iter().zip(outcomes) {
                         self.listener.on_tool_result(
@@ -889,26 +1008,10 @@ impl Session<'_> {
                         messages.push(assistant);
                         notify_history(messages, self.history_sink);
                     }
-                    if self
-                        .config
-                        .context_budget
-                        .post_turn_compact_threshold_percent
-                        > 0
-                        && self
-                            .budget_status(accum, messages, tools)
-                            .turn_end_compaction_threshold_reached
-                    {
-                        // 可选的回合末压缩失败也应保留已完成的回答。
-                        self.report_loop(&metrics, true);
-                        metrics = LoopMetrics::default();
-                        let _ = self.compact_history(
-                            messages,
-                            messages.len(),
-                            tools,
-                            accum,
-                            CompactionReason::PostTurn,
-                        );
-                    }
+                    self.report_loop(&metrics, true);
+                    metrics = LoopMetrics::default();
+                    // A post-turn failure cannot erase the already committed answer.
+                    let _ = self.auto_compact(messages, 0, tools, accum, true);
                     return Ok(());
                 }
             };
@@ -942,88 +1045,19 @@ impl Session<'_> {
         )
     }
 
-    fn should_auto_compact(
-        &self,
-        accum: &TurnAccum,
-        messages: &[Message],
-        tools: &[ToolSpec],
-        end: usize,
-    ) -> bool {
-        if self.config.resolved_context_window().is_none()
-            && self.config.auto_compact_token_limit.is_none()
-        {
-            return false;
-        }
-        let status = self.budget_status(accum, &messages[..end], tools);
-        status.token_limit_reached
-            || messages.get(end).is_some_and(|pending| {
-                status.input_reaches_limit(estimate_message_tokens(pending), false)
-            })
-    }
-
-    /// 请求只复制一次，失败或取消时保留原始历史。end 之后为本轮待处理输入。
-    fn compact_history(
-        &self,
-        messages: &mut Vec<Message>,
-        end: usize,
-        tools: &[ToolSpec],
-        accum: &mut TurnAccum,
-        reason: CompactionReason,
-    ) -> Result<(), Failure> {
-        ensure_active(self.cancel)?;
-        accum.compactions += 1;
-        let mut sink = CompactionSink {
-            listener: self.listener,
-            retries: self.retries,
-            last_progress: None,
-            event: CompactionEvent {
-                id: accum.compactions,
-                reason,
-                phase: CompactionPhase::Started,
-                before_tokens: accum.active_context_tokens(messages, tools),
-                after_tokens: None,
-                context_size: self.config.resolved_context_window(),
-                before_messages: messages.len() - 1,
-                after_messages: None,
-                summary_chars: 0,
-                summary: None,
-                retries: 0,
-            },
-        };
-        sink.emit(CompactionPhase::Started);
-        let suffix = match self.generate_summary(&messages[..end], accum, &mut sink) {
-            Ok(text) => text,
-            Err(failure) => {
-                sink.emit(if failure.error.code == "E_CANCELLED" {
-                    CompactionPhase::Cancelled
-                } else {
-                    CompactionPhase::Failed
-                });
-                return Err(failure);
-            }
-        };
-        sink.event.summary_chars = suffix.chars().count();
-        sink.event.summary = Some(suffix.clone());
-        let summary = format_summary_text(&suffix);
-        let compacted = build_compacted_history(&messages[1..end], &summary);
-        messages.splice(1..end, compacted);
-        accum.reset_context_reporting();
-        if let Some(history) = self.history_sink {
-            history.on_compacted(messages);
-        }
-        sink.event.after_tokens = Some(accum.active_context_tokens(messages, tools));
-        sink.event.after_messages = Some(messages.len() - 1);
-        sink.emit(CompactionPhase::Completed);
-        Ok(())
-    }
-
     fn generate_summary(
         &self,
         history: &[Message],
         accum: &mut TurnAccum,
         sink: &mut CompactionSink<'_>,
-    ) -> Result<String, Failure> {
-        let mut input = history.to_vec();
+    ) -> Result<(String, usize), Failure> {
+        let mut input = self.project(history).into_owned();
+        let mut dropped = 0;
+        let mut audio_retries = 0;
+        let budget_audio = self.audio_route().is_some();
+        if budget_audio {
+            compact_media::trim_audio(&mut input, usize::MAX);
+        }
         let prompt = self
             .config
             .compact_prompt
@@ -1062,19 +1096,31 @@ impl Session<'_> {
             );
             ensure_active(self.cancel)?;
             match result {
-                Ok(response) if valid => return Ok(response.content),
+                Ok(response) if valid => return Ok((response.content, dropped)),
                 Ok(_) => {
                     return Err(Failure::runtime(RuntimeError::new(
                         "E_COMPACTION_FAILED",
                         "模型未返回有效的上下文摘要，已保留原始历史",
                     )));
                 }
+                Err(error)
+                    if budget_audio
+                        && compact_media::retry_audio(
+                            &error,
+                            &mut audio_retries,
+                            &mut input,
+                            usize::MAX,
+                        ) =>
+                {
+                    sink.retry()
+                }
                 Err(ProviderError::ContextWindowExceeded(_)) if input.len() > 2 => {
                     // 跳过 system，移除最旧消息及紧随其后的整组工具结果。
                     let next = 2 + input[2..]
                         .iter()
-                        .take_while(|m| m.role == Role::Tool)
+                        .take_while(|m| m.role == Role::Tool && !m.is_standalone_tool_output())
                         .count();
+                    dropped += next - 1;
                     input.drain(1..next);
                     sink.retry();
                 }
@@ -1118,7 +1164,12 @@ impl Session<'_> {
         let response = result.map_err(|error| {
             let runtime = map_model_error(error.clone(), self.cancel);
             // 已经推送的正文或思考不可撤销，不能重放同一请求。
-            if sink.emitted && matches!(error, ProviderError::ContextWindowExceeded(_)) {
+            if sink.emitted
+                && (matches!(error, ProviderError::ContextWindowExceeded(_))
+                    || error.is_combined_audio_limit()
+                    || error.is_rejected_recording()
+                    || error.is_unknown_file())
+            {
                 return Failure::runtime(runtime);
             }
             Failure {
@@ -1203,7 +1254,8 @@ fn map_model_error(error: ModelError, cancel: &CancelToken) -> RuntimeError {
         ProviderError::Stream(message) => {
             RuntimeError::new("E_MODEL_STREAM", format!("模型流中断：{message}"))
         }
-        ProviderError::InvalidRequest(message) => RuntimeError::new(
+        ProviderError::InvalidRequest(message)
+        | ProviderError::InvalidAudioInput { message, .. } => RuntimeError::new(
             "E_MODEL_INVALID_REQUEST",
             format!("模型请求被拒绝：{message}"),
         ),
@@ -1235,6 +1287,8 @@ pub fn isolate_tool_output(name: &str, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    mod compaction;
+
     use super::*;
     use crate::compact::SUMMARY_PREFIX;
     use crate::provider::ChatResponse;
@@ -1345,6 +1399,10 @@ mod tests {
     }
 
     impl ModelProvider for ScriptedProvider {
+        fn audio_scope(&self) -> Option<String> {
+            Some("test".to_owned())
+        }
+
         fn complete(
             &self,
             request: &ChatRequest<'_>,
@@ -2414,6 +2472,8 @@ mod tests {
         let mut cfg = config("k");
         cfg.context_window_tokens = Some(1_000);
         cfg.auto_compact_token_limit = Some(100);
+        // Force a pre-turn summary independently of the tool schema's size.
+        cfg.initial_context_tokens = Some(100);
         let history = vec![Message::user("最早的问题"), Message::user("较新的问题")];
         let listener = RecordingListener::new();
         let outcome = run_session_with_history_collect(
@@ -2685,28 +2745,36 @@ mod tests {
         let (artifact, registry) = ui_artifact();
         let mut cfg = config("k");
         cfg.context_window_tokens = Some(1_000);
-        cfg.initial_context_tokens = Some(880);
         cfg.initial_context_message_count = Some(2);
         let history = vec![
             Message::user("问题"),
             Message::assistant("回答"),
             Message::user("x".repeat(44)),
         ];
-        let provider = ScriptedProvider::new(vec![final_answer(), final_answer()]);
-        let outcome = run_session_with_history_collect(
-            &artifact,
-            &registry,
-            &provider,
-            &cfg,
-            &history,
-            "next",
-            &RecordingListener::new(),
-            None,
-            &CancelToken::new(),
-        );
-        outcome.result.unwrap();
-        assert_eq!(provider.requests().len(), 2);
-        assert!(provider.requests()[0].tools.is_empty());
+        // 44 unreported ASCII bytes + 4 pending bytes add exactly 12 tokens.
+        for (reported, expected_calls) in [(887, 1), (888, 2)] {
+            cfg.initial_context_tokens = Some(reported);
+            let provider = ScriptedProvider::new(vec![final_answer(), final_answer()]);
+            let outcome = run_session_with_history_collect(
+                &artifact,
+                &registry,
+                &provider,
+                &cfg,
+                &history,
+                "next",
+                &RecordingListener::new(),
+                None,
+                &CancelToken::new(),
+            );
+            outcome.result.unwrap();
+            let requests = provider.requests();
+            assert_eq!(requests.len(), expected_calls);
+            assert_eq!(requests[0].tools.is_empty(), expected_calls == 2);
+            assert_eq!(
+                requests.last().unwrap().messages.last().unwrap().content,
+                "next"
+            );
+        }
     }
 
     #[test]

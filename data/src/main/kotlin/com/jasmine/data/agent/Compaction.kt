@@ -22,6 +22,7 @@ internal fun FfiCompactionEvent.toDomain(): ChatCompaction = ChatCompaction(
         FfiCompactionReason.BUDGET -> ChatCompactionReason.BUDGET
         FfiCompactionReason.CONTEXT_LIMIT -> ChatCompactionReason.CONTEXT_LIMIT
         FfiCompactionReason.POST_TURN -> ChatCompactionReason.POST_TURN
+        FfiCompactionReason.MANUAL -> ChatCompactionReason.MANUAL
     },
     beforeTokens = beforeTokens,
     afterTokens = afterTokens,

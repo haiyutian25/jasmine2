@@ -805,6 +805,8 @@ internal object IntegrityCheckingUniffiLib {
     internal fun ensureInitialized() = Unit
     external fun uniffi_agent_ffi_checksum_method_agentruntime_clear_context_usage(
     ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_compact_conversation(
+    ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_compute_usage_by_category(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_conversation_turn_usage(
@@ -840,6 +842,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_agent_ffi_checksum_method_agentruntime_save_local_custom_model(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_agentruntime_start_session(
+    ): Int
+    external fun uniffi_agent_ffi_checksum_method_agentruntime_start_session_with_context(
     ): Int
     external fun uniffi_agent_ffi_checksum_method_ffisessionlistener_on_delta(
     ): Int
@@ -897,6 +901,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_agent_ffi_fn_method_agentruntime_clear_context_usage(`ptr`: Long,`conversationId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_agent_ffi_fn_method_agentruntime_compact_conversation(`ptr`: Long,`request`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_agent_ffi_fn_method_agentruntime_compute_usage_by_category(`ptr`: Long,`systemPrompt`: RustBuffer.ByValue,`toolsJson`: RustBuffer.ByValue,`historyJson`: RustBuffer.ByValue,`totalTokens`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_conversation_turn_usage(`ptr`: Long,`conversationId`: RustBuffer.ByValue,`contextUsed`: Long,`modelId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -932,6 +938,8 @@ internal object UniffiLib {
     external fun uniffi_agent_ffi_fn_method_agentruntime_save_local_custom_model(`ptr`: Long,`modelJson`: RustBuffer.ByValue,`previousId`: RustBuffer.ByValue,`visible`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_agent_ffi_fn_method_agentruntime_start_session(`ptr`: Long,`request`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_agent_ffi_fn_method_agentruntime_start_session_with_context(`ptr`: Long,`request`: RustBuffer.ByValue,`contextJson`: RustBuffer.ByValue,`listener`: Long,uniffi_out_err: Pointer, 
     ): Long
     external fun uniffi_agent_ffi_fn_clone_ffisessionlistener(`handle`: Long,uniffi_out_err: Pointer, 
     ): Long
@@ -1089,6 +1097,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_clear_context_usage() and 0xFFFF) != 1247) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_compact_conversation() and 0xFFFF) != 53279) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_compute_usage_by_category() and 0xFFFF) != 37512) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1141,6 +1152,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_start_session() and 0xFFFF) != 52276) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_agent_ffi_checksum_method_agentruntime_start_session_with_context() and 0xFFFF) != 50729) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_ffisessionlistener_on_delta() and 0xFFFF) != 43859) {
@@ -1642,6 +1656,11 @@ public interface AgentRuntimeInterface {
     fun `clearContextUsage`(`conversationId`: kotlin.String)
     
     /**
+     * 仅触发压缩。命令和摘要均不写入可见聊天记录。
+     */
+    fun `compactConversation`(`request`: SessionRequest, `listener`: FfiSessionListener): SessionHandle
+    
+    /**
      * 直接按还原规则计算 usageByCategory（系统提示词 + 工具 JSON 数组 + 历史条目 JSON 数组 + 当前上下文 token）。
      */
     fun `computeUsageByCategory`(`systemPrompt`: kotlin.String, `toolsJson`: kotlin.String, `historyJson`: kotlin.String, `totalTokens`: kotlin.Long): FfiUsageByCategory
@@ -1739,6 +1758,11 @@ public interface AgentRuntimeInterface {
      * 增量写回存储，草稿会话在第一条消息写入时才落盘。
      */
     fun `startSession`(`request`: SessionRequest, `listener`: FfiSessionListener): SessionHandle
+    
+    /**
+     * 结构化附件与宿主上下文单独传入，不解析用户消息中的标记。
+     */
+    fun `startSessionWithContext`(`request`: SessionRequest, `contextJson`: kotlin.String, `listener`: FfiSessionListener): SessionHandle
     
     companion object
 }
@@ -1881,6 +1905,25 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
 }
     }
     
+    
+
+    
+    /**
+     * 仅触发压缩。命令和摘要均不写入可见聊天记录。
+     */
+    @Throws(AgentFfiException::class)override fun `compactConversation`(`request`: SessionRequest, `listener`: FfiSessionListener): SessionHandle {
+            return FfiConverterTypeSessionHandle.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AgentFfiException) { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_compact_conversation(
+        it,
+        
+        FfiConverterTypeSessionRequest.lower(`request`),
+        FfiConverterTypeFfiSessionListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2205,6 +2248,26 @@ open class AgentRuntime: Disposable, AutoCloseable, AgentRuntimeInterface
         it,
         
         FfiConverterTypeSessionRequest.lower(`request`),
+        FfiConverterTypeFfiSessionListener.lower(`listener`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * 结构化附件与宿主上下文单独传入，不解析用户消息中的标记。
+     */
+    @Throws(AgentFfiException::class)override fun `startSessionWithContext`(`request`: SessionRequest, `contextJson`: kotlin.String, `listener`: FfiSessionListener): SessionHandle {
+            return FfiConverterTypeSessionHandle.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AgentFfiException) { _status ->
+    UniffiLib.uniffi_agent_ffi_fn_method_agentruntime_start_session_with_context(
+        it,
+        
+        FfiConverterTypeSessionRequest.lower(`request`),
+        FfiConverterString.lower(`contextJson`),
         FfiConverterTypeFfiSessionListener.lower(`listener`),_status)
 }
     }
@@ -4509,7 +4572,8 @@ enum class FfiCompactionReason {
     
     BUDGET,
     CONTEXT_LIMIT,
-    POST_TURN;
+    POST_TURN,
+    MANUAL;
 
     
 

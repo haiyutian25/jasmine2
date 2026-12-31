@@ -7,12 +7,16 @@
 //!
 //! 这一层不依赖任何网络、平台或具体供应商。
 
+pub mod context;
 pub mod error;
 pub mod event;
+pub mod media;
 pub mod message;
 pub mod provider;
 
+pub use context::{ContextKind, ContextMetadata};
 pub use error::{ProviderError, RetryPolicy};
 pub use event::{LoopMetrics, TokenUsage, TurnMetrics, TurnObserver};
+pub use media::MediaPart;
 pub use message::{Message, Role, ToolCall, now_millis};
 pub use provider::ProviderProtocol;

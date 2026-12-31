@@ -13,8 +13,8 @@ use agent_models::{
 use agent_protocol::{TokenUsage, TurnMetrics, TurnObserver};
 use agent_runtime::compact::{CompactionEvent, CompactionPhase, CompactionReason};
 use agent_runtime::{
-    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, SessionListener, ToolRegistry,
-    check_session_ready, run_session_with_history_persisting, verify_artifact,
+    HistorySink, HttpProvider, RetryConfig, RuntimeConfig, RuntimeError, SessionListener,
+    ToolRegistry, check_session_ready, run_session_with_history_persisting, verify_artifact,
 };
 use agent_transport::{HttpClient, HttpConfig};
 use agent_usage::{
@@ -32,6 +32,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/registry.rs"));
 }
+
+mod context_input;
+use context_input::ContextInput;
 
 /// 编译期内嵌产物：预览与运行时消费同一份字节。
 const EMBEDDED_ARTIFACT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-artifact.json"));
@@ -275,6 +278,7 @@ pub enum FfiCompactionReason {
     Budget,
     ContextLimit,
     PostTurn,
+    Manual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -309,6 +313,7 @@ impl From<CompactionEvent> for FfiCompactionEvent {
                 CompactionReason::Budget => FfiCompactionReason::Budget,
                 CompactionReason::ContextLimit => FfiCompactionReason::ContextLimit,
                 CompactionReason::PostTurn => FfiCompactionReason::PostTurn,
+                CompactionReason::Manual => FfiCompactionReason::Manual,
             },
             before_tokens: event.before_tokens,
             after_tokens: event.after_tokens,
@@ -492,7 +497,7 @@ impl FfiHistorySink {
         };
         let mut error = self.save_error.lock().unwrap_or_else(|e| e.into_inner());
         // 压缩前后基线不同，任何一次落盘失败都不可再用后续的短快照覆盖原始记录。
-        if persisted.is_empty() || error.is_some() {
+        if (!compacted && persisted.is_empty()) || error.is_some() {
             return;
         }
         if compacted {
@@ -516,6 +521,21 @@ impl HistorySink for FfiHistorySink {
 
     fn on_compacted(&self, messages: &[agent_protocol::Message]) {
         self.save(messages, true);
+    }
+
+    fn commit_context(&self, messages: &[agent_protocol::Message]) -> Result<(), RuntimeError> {
+        self.save(messages, true);
+        // Abort before the next inference. Do not consume the failure until the
+        // turn has stopped so no shorter snapshot can replace the transcript.
+        if let Some(detail) = self
+            .save_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return Err(RuntimeError::new("E_CONVERSATION_SAVE", detail.clone()));
+        }
+        Ok(())
     }
 }
 
@@ -935,6 +955,37 @@ impl AgentRuntime {
         request: SessionRequest,
         listener: Arc<dyn FfiSessionListener>,
     ) -> Result<Arc<SessionHandle>, AgentFfiError> {
+        self.start_with_input(request, ContextInput::default(), listener)
+    }
+
+    /// 仅触发压缩。命令和摘要均不写入可见聊天记录。
+    pub fn compact_conversation(
+        &self,
+        mut request: SessionRequest,
+        listener: Arc<dyn FfiSessionListener>,
+    ) -> Result<Arc<SessionHandle>, AgentFfiError> {
+        request.prompt = "/compact".into();
+        self.start_session(request, listener)
+    }
+
+    /// 结构化附件与宿主上下文单独传入，不解析用户消息中的标记。
+    pub fn start_session_with_context(
+        &self,
+        request: SessionRequest,
+        context_json: String,
+        listener: Arc<dyn FfiSessionListener>,
+    ) -> Result<Arc<SessionHandle>, AgentFfiError> {
+        self.start_with_input(request, ContextInput::parse(&context_json)?, listener)
+    }
+}
+
+impl AgentRuntime {
+    fn start_with_input(
+        &self,
+        request: SessionRequest,
+        input: ContextInput,
+        listener: Arc<dyn FfiSessionListener>,
+    ) -> Result<Arc<SessionHandle>, AgentFfiError> {
         let mut runtime_config = RuntimeConfig {
             protocol: request.protocol,
             api: request.api,
@@ -972,10 +1023,17 @@ impl AgentRuntime {
                 runtime_config.api_key = api_key.to_string();
             }
             runtime_config.model = config.id.clone();
+            runtime_config.compaction = config.compaction.clone().unwrap_or_default();
             runtime_config.model_config = Some(config.clone());
         } else {
             runtime_config.model = model_id;
         }
+        input.apply(&mut runtime_config)?;
+        runtime_config
+            .context_budget
+            .post_turn_compact_threshold_percent = runtime_config
+            .compaction
+            .post_turn_compact_threshold_percent;
         check_session_ready(&self.artifact, &runtime_config).map_err(|error| {
             AgentFfiError::Session {
                 code: error.code,
@@ -1132,6 +1190,9 @@ impl AgentRuntime {
             match (outcome.result, save_error) {
                 (Ok(()), None) => {}
                 (Ok(()), Some(error)) => listener.on_error("E_CONVERSATION_SAVE".into(), error),
+                (Err(error), _) if error.code == "E_CONVERSATION_SAVE" => {
+                    listener.on_error(error.code, error.message)
+                }
                 (Err(error), None) => listener.on_error(error.code, error.message),
                 (Err(error), Some(save)) => listener.on_error(
                     error.code,
@@ -1187,7 +1248,9 @@ fn conversation_to_ffi(mut conversation: Conversation) -> FfiConversation {
         .messages
         .retain_mut(|message| match message.role {
             agent_protocol::Role::System => false,
-            agent_protocol::Role::User => true,
+            agent_protocol::Role::User => {
+                message.context.kind == agent_protocol::ContextKind::Ordinary
+            }
             agent_protocol::Role::Assistant => {
                 internal.clear();
                 message.tool_calls.retain(|call| {
@@ -1201,10 +1264,13 @@ fn conversation_to_ffi(mut conversation: Conversation) -> FfiConversation {
                     || !message.tool_calls.is_empty()
                     || message.reasoning_content.is_some()
             }
-            agent_protocol::Role::Tool => !message
-                .tool_call_id
-                .as_ref()
-                .is_some_and(|id| internal.contains(id)),
+            agent_protocol::Role::Tool => {
+                !message.is_standalone_tool_output()
+                    && !message
+                        .tool_call_id
+                        .as_ref()
+                        .is_some_and(|id| internal.contains(id))
+            }
         });
     FfiConversation {
         id: conversation.id,
@@ -1384,6 +1450,8 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
 
 #[cfg(test)]
 mod tests {
+    mod compaction;
+
     use super::*;
     use agent_runtime::BASE_INSTRUCTIONS;
 

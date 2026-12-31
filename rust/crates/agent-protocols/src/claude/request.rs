@@ -74,23 +74,25 @@ pub fn build_body_with_tools_and_reasoning(
     let mut index = 0;
     while index < messages.len() {
         let message = &messages[index];
-        match message.role {
+        match crate::media::input_role(message) {
             Role::System => {
                 if !system.is_empty() {
                     system.push('\n');
                 }
-                system.push_str(&message.content);
+                system.push_str(&crate::media::text_only(message));
                 index += 1;
             }
             Role::Tool => {
                 // Anthropic 要求 tool_result 放在 user 消息里，连续多条合并到一个 content 数组。
                 let mut blocks = Vec::new();
-                while index < messages.len() && messages[index].role == Role::Tool {
+                while index < messages.len()
+                    && crate::media::input_role(&messages[index]) == Role::Tool
+                {
                     let tool = &messages[index];
                     blocks.push(json!({
                         "type": "tool_result",
                         "tool_use_id": tool.tool_call_id.clone().unwrap_or_default(),
-                        "content": tool.content,
+                        "content": crate::media::claude_content(tool),
                     }));
                     index += 1;
                 }
@@ -130,7 +132,9 @@ pub fn build_body_with_tools_and_reasoning(
                 index += 1;
             }
             Role::User => {
-                turns.push(json!({"role": "user", "content": message.content}));
+                turns.push(
+                    json!({"role": "user", "content": crate::media::claude_content(message)}),
+                );
                 index += 1;
             }
         }

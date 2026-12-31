@@ -36,6 +36,19 @@ class ChatCompactionTest {
         HomeReducer.reduce(this, HomeMutation.ChatCompactionUpdated(2, snapshot, "a"))
 
     @Test
+    fun manualCompactionKeepsTheStatusCardWithoutAddingAUserPrompt() {
+        val state = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, " /compact "))
+            .receive(started.copy(reason = ChatCompactionReason.MANUAL))
+            .receive(completed.copy(reason = ChatCompactionReason.MANUAL))
+        val finished = HomeReducer.reduce(state, HomeMutation.ChatCompleted(2))
+        val message = finished.messages.single()
+        assertEquals(2L, message.id)
+        assertEquals(ChatCompactionReason.MANUAL, message.compactions.single().snapshot.reason)
+        assertTrue(message.content.isEmpty())
+        assertFalse(finished.isSending)
+    }
+
+    @Test
     fun progressAndRetriesStayOnOneCardAndRealUsageReplacesEstimate() {
         val progress = started.copy(phase = ChatCompactionPhase.PROGRESS, summaryChars = 24)
         val retry = started.copy(phase = ChatCompactionPhase.RETRYING, retries = 1)

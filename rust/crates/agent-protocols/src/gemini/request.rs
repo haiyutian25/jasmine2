@@ -5,8 +5,9 @@
 //! assistant 工具调用映射为 `functionCall`，工具结果映射为 `functionResponse`。
 
 use crate::join_url;
-use agent_protocol::{Message, Role};
+use agent_protocol::{MediaPart, Message, Role};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// 生成请求路径。
@@ -58,12 +59,12 @@ pub fn build_body_with_tools(
 
     while index < messages.len() {
         let message = &messages[index];
-        match message.role {
+        match crate::media::input_role(message) {
             Role::System => {
                 if !system.is_empty() {
                     system.push('\n');
                 }
-                system.push_str(&message.content);
+                system.push_str(&crate::media::text_only(message));
                 index += 1;
             }
             Role::Assistant => {
@@ -88,29 +89,49 @@ pub fn build_body_with_tools(
             }
             Role::Tool => {
                 let mut parts = Vec::new();
-                while index < messages.len() && messages[index].role == Role::Tool {
+                while index < messages.len()
+                    && crate::media::input_role(&messages[index]) == Role::Tool
+                {
                     let tool = &messages[index];
                     let call_id = tool.tool_call_id.clone().unwrap_or_default();
                     let name = tool_names
                         .get(&call_id)
                         .cloned()
                         .unwrap_or_else(|| call_id.clone());
-                    parts.push(json!({
-                        "functionResponse": {
-                            "name": name,
-                            "response": parse_tool_response(&tool.content),
+                    // FunctionResponsePart only supports binary/file payloads.
+                    // Keep textual fragments in the function response itself.
+                    let mut content = Cow::Borrowed(tool.content.as_str());
+                    let mut attachments = Vec::new();
+                    for part in &tool.media {
+                        if let MediaPart::Text { text } = part {
+                            if !content.is_empty() {
+                                content.to_mut().push('\n');
+                            }
+                            content.to_mut().push_str(text);
+                        } else {
+                            attachments.push(crate::media::gemini_part(part));
                         }
-                    }));
+                    }
+                    let mut response = json!({
+                        "name": name,
+                        "response": parse_tool_response(&content),
+                    });
+                    if !attachments.is_empty() {
+                        response["parts"] = Value::Array(attachments);
+                    }
+                    parts.push(json!({"functionResponse": response}));
                     index += 1;
                 }
                 push_content(&mut contents, "user", parts);
             }
             Role::User => {
-                push_content(
-                    &mut contents,
-                    "user",
-                    vec![json!({"text": message.content})],
-                );
+                let mut parts = Vec::new();
+                let text = crate::media::input_text(message);
+                if !text.is_empty() || message.media.is_empty() {
+                    parts.push(json!({"text": text}));
+                }
+                parts.extend(message.media.iter().map(crate::media::gemini_part));
+                push_content(&mut contents, "user", parts);
                 index += 1;
             }
         }

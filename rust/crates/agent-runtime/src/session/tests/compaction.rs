@@ -1,0 +1,174 @@
+use super::*;
+
+fn settings() -> RuntimeConfig {
+    let mut cfg = config("test");
+    cfg.api = Some("responses".into());
+    cfg.context_window_tokens = Some(100_000);
+    cfg
+}
+
+fn turn(
+    cfg: &RuntimeConfig,
+    provider: &ScriptedProvider,
+    history: &[Message],
+    prompt: &str,
+) -> SessionOutcome {
+    let outcome = run_session_with_history_collect(
+        &artifact(vec![], vec![], Some(model_decl())),
+        &ToolRegistry::new(),
+        provider,
+        cfg,
+        history,
+        prompt,
+        &RecordingListener::new(),
+        None,
+        &CancelToken::new(),
+    );
+    outcome.result.as_ref().unwrap();
+    outcome
+}
+
+#[test]
+fn rejected_upload_is_not_silently_resent_as_text() {
+    use agent_protocol::MediaPart;
+    use agent_protocol::error::UNKNOWN_INPUT_FILE;
+    let mut cfg = settings();
+    cfg.model_config = Some(agent_models::CustomModel {
+        supports_audio: Some(true),
+        supports_images: Some(false),
+        ..Default::default()
+    });
+    cfg.input_media = vec![MediaPart::audio_file("clip")];
+    let provider = ScriptedProvider::with_outcomes(vec![
+        Err(ModelError::Http {
+            status: 404,
+            body: UNKNOWN_INPUT_FILE.into(),
+        }),
+        Ok(final_answer()),
+    ]);
+    // A hidden image was never sent, so it cannot be the cause of the 404.
+    let mut previous = Message::user("previous");
+    previous.media.push(MediaPart::ImageFile {
+        file_id: "image".into(),
+        detail: None,
+        width: None,
+        height: None,
+    });
+    let result = run_session_with_history_collect(
+        &artifact(vec![], vec![], Some(model_decl())),
+        &ToolRegistry::new(),
+        &provider,
+        &cfg,
+        std::slice::from_ref(&previous),
+        "listen",
+        &RecordingListener::new(),
+        None,
+        &CancelToken::new(),
+    );
+    assert!(result.result.is_err());
+    assert_eq!(provider.requests().len(), 1);
+    assert_eq!(result.messages[1], previous);
+    let repaired = result.messages.last().unwrap();
+    assert!(repaired.context.incomplete && repaired.media.is_empty());
+    assert_eq!(repaired.content, "listen");
+    cfg.input_media.clear();
+    turn(&cfg, &provider, &result.messages, "next");
+    assert!(
+        provider.requests()[1]
+            .messages
+            .iter()
+            .all(|m| !m.media.iter().any(MediaPart::is_audio))
+    );
+}
+
+#[test]
+fn reset_uses_recorded_usage_only_and_preserves_the_whole_new_input() {
+    for (used, reset) in [(89_999, false), (90_000, true)] {
+        let mut cfg = settings();
+        cfg.compaction.token_budget = true;
+        cfg.initial_context_tokens = Some(used);
+        cfg.input_context = vec![Message::standalone_tool_output("plan", "new plan")];
+        let p = ScriptedProvider::new(vec![ChatResponse {
+            usage: Some(TokenUsage {
+                prompt_tokens: 80_000,
+                ..Default::default()
+            }),
+            ..final_answer()
+        }]);
+        let mut pin = Message::user("pin");
+        pin.context = agent_protocol::ContextMetadata::pinned();
+        let history = [
+            pin.clone(),
+            Message::user("old"),
+            Message::assistant("reply"),
+        ];
+        let result = turn(&cfg, &p, &history, "next");
+        let requests = p.requests();
+        assert_eq!(requests.len(), 1);
+        let submitted = &requests[0].messages;
+        assert_eq!(submitted[1], pin);
+        assert_eq!(submitted.iter().any(|m| m.content == "old"), !reset);
+        assert_eq!(submitted[submitted.len() - 2], cfg.input_context[0]);
+        assert_eq!(submitted.last().unwrap().content, "next");
+        assert_eq!(result.latest_usage.unwrap().prompt_tokens, 80_000);
+    }
+}
+
+#[test]
+fn protected_host_update_replaces_stale_context_on_reset() {
+    let mut cfg = settings();
+    cfg.compaction.token_budget = true;
+    cfg.initial_context_tokens = Some(90_000);
+    let mut previous = Message::system("previous directory");
+    previous.context.kind = ContextKind::Initial;
+    previous.context.key = Some("cwd".into());
+    let mut current = previous.clone();
+    current.content = "current directory".into();
+    cfg.input_context = vec![current.clone()];
+    let p = ScriptedProvider::new(vec![final_answer()]);
+    turn(&cfg, &p, &[previous, Message::user("old")], "query");
+    let requests = p.requests();
+    let submitted = &requests[0].messages;
+    assert_eq!(submitted.len(), 3);
+    assert_eq!(submitted[1], current);
+    assert_eq!(submitted[2].content, "query");
+}
+
+#[test]
+fn command_with_structured_input_is_a_regular_user_message() {
+    let mut cfg = settings();
+    cfg.pin_input = true;
+    let p = ScriptedProvider::new(vec![final_answer()]);
+    let result = turn(&cfg, &p, &[], "/compact");
+    assert_eq!(p.requests().len(), 1);
+    assert_eq!(result.messages[1].content, "/compact");
+    assert!(result.messages[1].context.is_pinned());
+}
+
+#[test]
+fn manual_command_only_sends_a_normal_summary_prompt() {
+    let p = ScriptedProvider::new(vec![ChatResponse {
+        content: "notes".into(),
+        ..final_answer()
+    }]);
+    let result = turn(
+        &settings(),
+        &p,
+        &[Message::user("original"), Message::assistant("answer")],
+        "/compact",
+    );
+    let requests = p.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert!(request.tools.is_empty());
+    assert_eq!(
+        request.messages.last().unwrap().content,
+        SUMMARIZATION_PROMPT
+    );
+    assert!(request.messages.iter().all(|m| m.content != "/compact"));
+    assert_eq!(
+        result.messages.last().unwrap().content,
+        format_summary_text("notes")
+    );
+    assert!(result.latest_usage.is_none());
+}

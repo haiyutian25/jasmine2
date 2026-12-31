@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.jasmine.core.common.IoDispatcher
 import com.jasmine.core.logger.Logger
+import com.jasmine.domain.model.ChatContextInput
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
 import com.jasmine.domain.model.ChatConversationSummary
@@ -14,6 +15,7 @@ import com.jasmine.domain.model.ChatReasoningEffortOption
 import com.jasmine.domain.model.ChatReasoningEffortTable
 import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.ChatUsageByCategory
+import com.jasmine.domain.model.isCompactCommand
 import com.jasmine.domain.repository.AgentChatRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -109,6 +111,7 @@ class AgentChatRepositoryImpl @Inject constructor(
         conversationId: String?,
         message: String,
         config: ChatProviderConfig,
+        input: ChatContextInput,
     ): Flow<ChatStreamEvent> = callbackFlow {
         logger.info(
             "Start agent stream: conversation={}, protocol={}, model={}",
@@ -203,7 +206,12 @@ class AgentChatRepositoryImpl @Inject constructor(
             // 串行分配代次，防止旧启动覆盖较新的句柄。
             sessionStart.withLock {
                 ensureActive()
-                agentRuntime.startSession(request, listener).also { activeHandle.set(it) }
+                val session = when {
+                    message.isCompactCommand(input) -> agentRuntime.compactConversation(request, listener)
+                    input.isEmpty -> agentRuntime.startSession(request, listener)
+                    else -> agentRuntime.startSessionWithContext(request, input.toContextJson(), listener)
+                }
+                session.also { activeHandle.set(it) }
             }
         } catch (error: AgentFfiException) {
             trySendBlocking(ChatStreamEvent.Failed(error.message ?: "会话启动失败"))
@@ -322,6 +330,8 @@ class AgentChatRepositoryImpl @Inject constructor(
                 api = modelMeta?.api ?: "chat",
                 supportsToolCall = obj.booleanOrNull("supportsToolCall") ?: true,
                 supportsImages = obj.booleanOrNull("supportsImages") ?: false,
+                supportsAudio = obj.booleanOrNull("supportsAudio"),
+                compaction = (obj["compaction"] as? JsonObject)?.toCompactionSettings(),
                 supportsReasoning = obj.booleanOrNull("supportsReasoning") ?: false,
                 onlyReasoning = obj.booleanOrNull("onlyReasoning") ?: false,
                 maxInputTokens = obj.longOrNull("maxInputTokens"),
@@ -360,6 +370,8 @@ class AgentChatRepositoryImpl @Inject constructor(
             profile.maxOutputTokens?.let { put("maxOutputTokens", it) }
             put("supportsToolCall", profile.supportsToolCall)
             put("supportsImages", profile.supportsImages)
+            profile.supportsAudio?.let { put("supportsAudio", it) }
+            profile.compaction?.let { put("compaction", it.toSettingsJson()) }
             put("supportsReasoning", profile.supportsReasoning)
             if (profile.onlyReasoning) put("onlyReasoning", true)
             if (profile.supportsReasoning) {

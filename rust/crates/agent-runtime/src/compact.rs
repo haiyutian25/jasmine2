@@ -1,18 +1,17 @@
-//! 上下文压缩（对齐 codex-rs `core/src/compact.rs` 的本地摘要压缩）。
-//!
-//! 压缩请求把 `SUMMARIZATION_PROMPT` 追加到历史末尾并交给模型生成交接摘要；
-//! 成功后只保留最近 20,000 估算 token 内的真实用户消息，再追加带
-//! `SUMMARY_PREFIX` 的摘要作为新的上下文。压缩请求遇到上下文超限时，
-//! 从最旧的历史项开始移除后重试。
+//! 上下文压缩事件，以及生成模型摘要或按预算换窗后的本地历史重建。
 
-use crate::token_utils::{approx_token_count, plan_token_truncation};
-use agent_protocol::{Message, Role};
+mod retention;
+pub use retention::{
+    RETAINED_MESSAGE_TOKEN_BUDGET, RetentionPolicy, build_compacted_history,
+    build_compacted_history_after_retry, reset_window_history, reset_window_history_with_policy,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionReason {
     Budget,
     ContextLimit,
     PostTurn,
+    Manual,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,46 +62,10 @@ pub fn format_summary_text(summary_suffix: &str) -> String {
     format!("{SUMMARY_PREFIX}\n{summary_suffix}")
 }
 
-/// 对齐 codex `build_compacted_history`：
-/// - 只保留真实用户消息（跳过旧摘要），从最新往前取，总预算 20,000 估算 token；
-/// - 超出剩余预算的边界用户消息按 codex 的 `plan_token_truncation` 保留首尾并加截断标记；
-/// - 保留消息按原顺序排列，最后追加压缩摘要（role=user）。
-pub fn build_compacted_history(messages: &[Message], summary_text: &str) -> Vec<Message> {
-    let mut history = Vec::new();
-    let mut remaining = COMPACT_USER_MESSAGE_MAX_TOKENS;
-    for message in messages.iter().rev() {
-        if remaining == 0 {
-            break;
-        }
-        if message.role != Role::User || is_summary_message(&message.content) {
-            continue;
-        }
-        let tokens = approx_token_count(&message.content);
-        let item = if let Some(plan) = plan_token_truncation(&message.content, remaining) {
-            Message {
-                content: plan.apply(&message.content),
-                timestamp_ms: message.timestamp_ms,
-                ..Message::user("")
-            }
-        } else {
-            message.clone()
-        };
-        history.push(item);
-        remaining = remaining.saturating_sub(tokens);
-    }
-    history.reverse();
-    let summary_text = if summary_text.is_empty() {
-        "(no summary available)"
-    } else {
-        summary_text
-    };
-    history.push(Message::user(summary_text));
-    history
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_protocol::{Message, Role};
 
     fn user(content: &str) -> Message {
         Message::user(content)

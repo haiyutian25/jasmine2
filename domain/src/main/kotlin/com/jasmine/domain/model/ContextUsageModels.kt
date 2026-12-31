@@ -30,7 +30,19 @@ data class ChatContextUsage(
 
 enum class ChatCompactionPhase { STARTED, PROGRESS, RETRYING, COMPLETED, FAILED, CANCELLED }
 
-enum class ChatCompactionReason { BUDGET, CONTEXT_LIMIT, POST_TURN }
+enum class ChatCompactionReason { BUDGET, CONTEXT_LIMIT, POST_TURN, MANUAL }
+
+/** 仅独立命令触发压缩。附带结构化输入的同名文字属于普通消息。 */
+fun String.isCompactCommand(input: ChatContextInput = ChatContextInput()): Boolean =
+    trim() == "/compact" && input.isEmpty
+
+/** 上下文摘要、换窗及消息保留设置。 */
+data class ChatCompactionSettings(
+    val tokenBudget: Boolean = false,
+    val retainClientDeveloperMessages: Boolean = false,
+    val retainClientToolOutputs: Boolean = true,
+    val postTurnCompactThresholdPercent: Int = 0,
+)
 
 /**
  * 一次上下文压缩的状态快照。前后用量均包含待处理输入，压缩后的用量是估算值。
@@ -81,6 +93,8 @@ data class ChatModelProfile(
     val defaultContextLength: Long? = null,
     val effortLevels: List<String> = emptyList(),
     val defaultEffort: String = "",
+    val supportsAudio: Boolean? = null,
+    val compaction: ChatCompactionSettings? = null,
 ) {
     /** 列表展示名：服务商名-模型名（与原型一致）。 */
     val displayName: String

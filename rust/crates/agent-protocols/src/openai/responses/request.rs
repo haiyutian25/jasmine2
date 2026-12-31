@@ -2,7 +2,7 @@
 //! 和 Chat 的 `messages` 不同；工具定义与函数调用回灌也各自是独立条目。
 
 use crate::join_url;
-use agent_protocol::{Message, Role};
+use agent_protocol::{ContextKind, Message, Role};
 use serde_json::{Value, json};
 
 /// `/responses` 的完整地址。
@@ -47,6 +47,15 @@ pub fn build_body_with_tools(
     let mut input: Vec<Value> = Vec::new();
     for message in messages {
         match message.role {
+            // Context reconstructed at a specific position must stay there.
+            // Only the host may provide developer input. Never promote user text.
+            Role::System if message.context.kind != ContextKind::Ordinary => {
+                input.push(json!({
+                    "type":"message",
+                    "role":"developer",
+                    "content":crate::media::responses_content(message),
+                }));
+            }
             Role::System => {
                 let text = message.content.trim();
                 if !text.is_empty() {
@@ -55,8 +64,8 @@ pub fn build_body_with_tools(
             }
             Role::User => {
                 input.push(json!({
-                    "role": "user",
-                    "content": message.content,
+                    "role":"user",
+                    "content":crate::media::responses_content(message),
                 }));
             }
             Role::Assistant => {
@@ -75,11 +84,18 @@ pub fn build_body_with_tools(
                     }));
                 }
             }
+            Role::Tool if message.is_standalone_tool_output() => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "name": message.context.key,
+                    "output": crate::media::responses_content(message),
+                }));
+            }
             Role::Tool => {
                 input.push(json!({
                     "type": "function_call_output",
                     "call_id": message.tool_call_id.clone().unwrap_or_default(),
-                    "output": message.content,
+                    "output": crate::media::responses_content(message),
                 }));
             }
         }
@@ -192,6 +208,32 @@ mod tests {
         assert_eq!(body["tools"][0]["description"], "echo text");
         assert_eq!(body["tool_choice"], "auto");
         assert!(body["tools"][0].get("function").is_none());
+    }
+
+    #[test]
+    fn retained_developer_and_named_outputs_keep_their_input_positions() {
+        let mut developer = Message::system("rules");
+        developer.context.kind = ContextKind::Developer;
+        let mut user = Message::user("follow up");
+        user.context.kind = ContextKind::Initial;
+        let messages = [
+            Message::system("base"),
+            Message::user("question"),
+            developer,
+            Message::standalone_tool_output("diagnostic", "result"),
+            user,
+        ];
+        let body = build_body("m", &messages, None, None, true);
+        assert_eq!(body["instructions"], "base");
+        assert_eq!(
+            body["input"],
+            json!([
+                {"role":"user","content":"question"},
+                {"type":"message","role":"developer","content":"rules"},
+                {"type":"function_call_output","name":"diagnostic","output":"result"},
+                {"role":"user","content":"follow up"}
+            ])
+        );
     }
 
     #[test]

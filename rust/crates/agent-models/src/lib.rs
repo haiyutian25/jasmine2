@@ -27,7 +27,10 @@ pub use capabilities::{
     resolve_session_context_budget, resolve_supported_efforts, should_strip_tool_definitions,
     validate_max_tokens,
 };
-pub use model::{CustomModel, ModelConfigError, ModelContextWindow, normalize_local_custom_model};
+pub use model::{
+    CompactionSettings, CustomModel, ModelConfigError, ModelContextWindow,
+    normalize_local_custom_model,
+};
 pub use store::{
     CUSTOM_LOCAL_MODEL_PREFIX, CustomModelsFile, LocalCustomModelStore, LocalCustomModels,
     MODEL_TAG_CUSTOM, ModelStoreError, SaveCustomModelRequest, USER_DATA_DIR_NAME,
