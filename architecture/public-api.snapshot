@@ -119,6 +119,8 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface AgentRuntimeInterface
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAgentRuntime: FfiConverter<AgentRuntime, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiPinDecisionInterface
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiPinDecision: FfiConverter<FfiPinDecision, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiSessionListener
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiSessionListener: FfiConverter<FfiSessionListener, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface SessionHandleInterface
@@ -145,6 +147,8 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiModelSettings: FfiConverterRustBuffer<FfiModelSettings>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiPersistedContextUsage ( var `contextTokens`: kotlin.Long , var `usageByCategory`: FfiUsageByCategory )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiPersistedContextUsage: FfiConverterRustBuffer<FfiPersistedContextUsage>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiPinChoice ( var `id`: kotlin.Long , var `assistant`: kotlin.Boolean , var `text`: kotlin.String , var `pinned`: kotlin.Boolean )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiPinChoice: FfiConverterRustBuffer<FfiPinChoice>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiReasoningEffortOption ( var `value`: kotlin.String , var `label`: kotlin.String )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiReasoningEffortOption: FfiConverterRustBuffer<FfiReasoningEffortOption>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiReasoningEffortTable ( /** * 识别出的供应商标识（deepseek / openai / anthropic / gemini / generic）。 */ var `provider`: kotlin.String , var `defaultValue`: kotlin.String , var `options`: List<FfiReasoningEffortOption> )
@@ -184,11 +188,14 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiPersistedContextUsage: FfiConverterRustBuffer<FfiPersistedContextUsage?>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiTurnUsageSnapshot: FfiConverterRustBuffer<FfiTurnUsageSnapshot?>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalTypeFfiUsageByCategory: FfiConverterRustBuffer<FfiUsageByCategory?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterOptionalSequenceLong: FfiConverterRustBuffer<List<kotlin.Long>?>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceLong: FfiConverterRustBuffer<List<kotlin.Long>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiContextWindowChoice: FfiConverterRustBuffer<List<FfiContextWindowChoice>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiConversationSummary: FfiConverterRustBuffer<List<FfiConversationSummary>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiLoopMetrics: FfiConverterRustBuffer<List<FfiLoopMetrics>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiMessage: FfiConverterRustBuffer<List<FfiMessage>>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiPinChoice: FfiConverterRustBuffer<List<FfiPinChoice>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiReasoningEffortOption: FfiConverterRustBuffer<List<FfiReasoningEffortOption>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeFfiToolCall: FfiConverterRustBuffer<List<FfiToolCall>>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterSequenceTypeModuleInfo: FfiConverterRustBuffer<List<ModuleInfo>>
@@ -211,13 +218,14 @@
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatProviderConfig( val protocol: String = "openai", /** OpenAI 端点：`chat`（Chat Completions，缺省）或 `responses`（Responses API）。 */ val api: String = "chat", val baseUrl: String = "", val model: String = "", val apiKey: String = "", /** 思考强度档位值（由 Rust 档位表给出，例如 DeepSeek 的 none/low/high/max）；空表示不指定。 */ val reasoningEffort: String = "", )
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatReasoningEffortOption( val value: String, val label: String, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatReasoningEffortTable( val provider: String, val defaultValue: String, val options: List<ChatReasoningEffortOption>, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: data class ChatPinChoice(val id: Long, val role: ChatRole, val text: String, val pinned: Boolean)
 :domain:src/main/kotlin/com/jasmine/domain/model/ChatModels.kt: sealed interface ChatStreamEvent
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatUsageByCategory( val systemPrompt: Long = 0, val conversation: Long = 0, val tools: Long = 0, val mcp: Long = 0, val skills: Long = 0, val version: Int = 1, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatContextUsage( val conversationId: String, val lastTokens: Long, val contextSize: Long? = null, val usageByCategory: ChatUsageByCategory? = null, /** 压缩后到下一次服务商用量回报之间，显示运行时的估算。 */ val isEstimated: Boolean = false, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: enum class ChatCompactionPhase
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: enum class ChatCompactionReason
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: fun String.isCompactCommand(input: ChatContextInput = ChatContextInput()): Boolean
-:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatCompactionSettings( val postTurnCompactThresholdPercent: Int = 0, )
+:domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatCompactionSettings( val postTurnCompactThresholdPercent: Int = 0, val autoCompactThresholdPercent: Int? = null, val autoCompactTokenLimit: Long? = null, val compactPrompt: String? = null, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatCompaction( val id: Long, val phase: ChatCompactionPhase, val reason: ChatCompactionReason, val beforeTokens: Long, val afterTokens: Long? = null, val contextSize: Long? = null, val beforeMessages: Int = 0, val afterMessages: Int? = null, val summaryChars: Int = 0, /** 压缩完成时模型生成的摘要正文；进行中、失败、取消或重试前为 null。 */ val summary: String? = null, val retries: Int = 0, )
 :domain:src/main/kotlin/com/jasmine/domain/model/ContextUsageModels.kt: data class ChatModelProfile( /** 模型 ID（等于请求里的 model 名，也是 Rust `CustomModel.id`）。 */ val id: String = "", /** 服务商名称（Rust `CustomModel.name`）。 */ val providerName: String = "", val baseUrl: String = "", val apiKey: String = "", /** 模型名（Rust `CustomModel.id`，用于列表展示与请求）。 */ val model: String = "", /** 接口协议：openai / anthropic / gemini。 */ val protocol: String = "openai", /** 传输协议：chat / responses（仅 OpenAI 显示）。 */ val api: String = "chat", val supportsToolCall: Boolean = true, val supportsImages: Boolean = false, val supportsReasoning: Boolean = true, val onlyReasoning: Boolean = false, val maxInputTokens: Long? = null, val maxOutputTokens: Long? = null, val contextLengths: List<Long> = emptyList(), val defaultContextLength: Long? = null, val effortLevels: List<String> = emptyList(), val defaultEffort: String = "", val supportsAudio: Boolean? = null, val compaction: ChatCompactionSettings? = null, )
 :domain:src/main/kotlin/com/jasmine/domain/model/CrashReport.kt: data class CrashReport( val id: String, val occurredAt: Long, val threadName: String, val exceptionType: String, val message: String, val stackTrace: String, val appVersion: String, val device: String, val logSnapshot: String = "", )

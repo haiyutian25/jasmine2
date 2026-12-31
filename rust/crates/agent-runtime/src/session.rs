@@ -61,6 +61,15 @@ pub trait SessionListener: Send + Sync {
     /// 推理模型的思考增量；与正文分开推送，不进入 assistant 消息内容。
     fn on_reasoning_delta(&self, _text: &str) {}
     fn on_compaction(&self, _event: CompactionEvent) {}
+    /// 摘要请求前由宿主选择要原样保留的消息。None 保持原状，空列表明确取消已有固定。
+    fn select_pins(
+        &self,
+        _reason: CompactionReason,
+        _choices: &[(usize, &Message)],
+        _cancel: &CancelToken,
+    ) -> Option<Vec<usize>> {
+        None
+    }
     /// 由宿主针对本次调用显式确认，默认拒绝，模型文本不构成授权。
     fn confirm_tool_call(&self, _call: &ToolCall) -> bool {
         false
@@ -1297,6 +1306,8 @@ mod tests {
     use std::time::Duration;
 
     struct RecordingListener {
+        pin_choices: Mutex<Option<Vec<usize>>>,
+        pin_prompts: Mutex<Vec<(CompactionReason, Vec<usize>)>>,
         compactions: Mutex<Vec<CompactionEvent>>,
         deltas: Mutex<Vec<String>>,
         reasoning_deltas: Mutex<Vec<String>>,
@@ -1307,6 +1318,8 @@ mod tests {
     impl RecordingListener {
         fn new() -> Self {
             Self {
+                pin_choices: Mutex::default(),
+                pin_prompts: Mutex::default(),
                 compactions: Mutex::default(),
                 deltas: Mutex::new(Vec::new()),
                 reasoning_deltas: Mutex::new(Vec::new()),
@@ -1317,6 +1330,19 @@ mod tests {
     }
 
     impl SessionListener for RecordingListener {
+        fn select_pins(
+            &self,
+            reason: CompactionReason,
+            choices: &[(usize, &Message)],
+            _: &CancelToken,
+        ) -> Option<Vec<usize>> {
+            self.pin_prompts
+                .lock()
+                .unwrap()
+                .push((reason, choices.iter().map(|(id, _)| *id).collect()));
+            self.pin_choices.lock().unwrap().take()
+        }
+
         fn on_compaction(&self, event: CompactionEvent) {
             self.compactions.lock().unwrap().push(event);
         }

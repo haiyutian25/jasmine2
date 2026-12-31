@@ -1,5 +1,6 @@
 package com.jasmine.domain.repository
 
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatContextInput
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
@@ -65,6 +66,9 @@ interface AgentChatRepository {
 
     /** 新增或编辑模型服务商；[previousId] 非空表示重命名前的模型 ID。 */
     fun saveModelProfile(profile: ChatModelProfile, previousId: String? = null): List<ChatModelProfile>
+
+    /** 仅更新已有模型的摘要设置，不切换模型。 */
+    fun saveCompactionSettings(modelId: String, settings: ChatCompactionSettings): Boolean
 
     /** 删除一个模型服务商配置。 */
     fun deleteModelProfile(id: String): List<ChatModelProfile>

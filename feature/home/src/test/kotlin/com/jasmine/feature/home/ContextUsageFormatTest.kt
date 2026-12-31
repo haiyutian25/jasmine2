@@ -1,6 +1,8 @@
 package com.jasmine.feature.home
 
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatContextUsage
+import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatUsageByCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -8,6 +10,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ContextUsageFormatTest {
+    @Test
+    fun automaticThresholdTracksTheSelectedWindowAndCapsFixedCounts() {
+        val profile = ChatModelProfile(
+            maxInputTokens = 128_000,
+            contextLengths = listOf(64_000, 32_000, 200_000),
+            defaultContextLength = 64_000,
+        )
+        assertEquals(57_600L, ChatCompactionSettings().triggerTokens(profile.effectiveContextSize))
+        assertEquals(48_000L, ChatCompactionSettings(autoCompactThresholdPercent = 75).triggerTokens(profile.effectiveContextSize))
+        val tokens = ChatCompactionSettings(autoCompactTokenLimit = 32_000)
+        assertEquals(28_800L, tokens.triggerTokens(profile.copy(defaultContextLength = null).effectiveContextSize))
+        assertEquals(32_000L, tokens.triggerTokens(null))
+        assertNull(ChatCompactionSettings().triggerTokens(null))
+        assertEquals(1L, ChatCompactionSettings(autoCompactThresholdPercent = 1).triggerTokens(50))
+    }
+
     @Test
     fun tokenFormattingMatchesChatPrototype() {
         assertEquals("64K", formatCompactTokens(64_000))
@@ -53,7 +71,16 @@ class ContextUsageFormatTest {
                 skills = 5,
             ),
         )
-        assertEquals(listOf("系统提示词", "工具及子智能体", "对话消息", "连接器及 MCP", "技能"), styles.map { it.label })
+        assertEquals(
+            listOf(
+                R.string.context_system,
+                R.string.context_tools,
+                R.string.context_messages,
+                R.string.context_connectors,
+                R.string.context_skills,
+            ),
+            styles.map { it.label },
+        )
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), styles.map { it.tokens })
     }
 

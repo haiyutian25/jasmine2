@@ -20,6 +20,7 @@ internal object HomeReducer {
             attachments = state.attachments.filterIndexed { index, _ -> index != mutation.index },
         )
         is HomeMutation.ChatSendStarted -> state.copy(
+            pinPrompt = null,
             input = if (mutation.source == SendSource.COMPOSER) "" else state.input,
             attachments = if (mutation.source == SendSource.COMPOSER) emptyList() else state.attachments,
             isSending = true,
@@ -44,6 +45,7 @@ internal object HomeReducer {
             it.copy(reasoningSeconds = mutation.seconds)
         }
         is HomeMutation.ChatCompactionUpdated -> updateCompaction(state, mutation)
+        is HomeMutation.PinPromptChanged -> if (state.isSending) state.copy(pinPrompt = mutation.prompt) else state
         is HomeMutation.ChatToolStarted -> updateMessage(state, mutation.id) { message ->
             // 调用 ID 只在同一组内唯一，下一组可以复用已结束的 ID。
             if (!message.isStreaming || message.toolCards.any { it.isRunning && it.callId == mutation.callId }) {
@@ -81,6 +83,7 @@ internal object HomeReducer {
         is HomeMutation.ChatCompleted -> finish(state, mutation.id, ToolStatus.INCOMPLETE)
         is HomeMutation.ChatCancelled -> finish(state, mutation.id, ToolStatus.CANCELLED)
         HomeMutation.ConversationCleared -> state.copy(
+            pinPrompt = null,
             messages = emptyList(),
             input = "",
             attachments = emptyList(),
@@ -90,6 +93,7 @@ internal object HomeReducer {
             error = null,
         )
         HomeMutation.ConversationLoading -> state.copy(
+            pinPrompt = null,
             messages = emptyList(),
             input = "",
             attachments = emptyList(),
@@ -100,6 +104,7 @@ internal object HomeReducer {
         )
         is HomeMutation.ConversationsLoaded -> state.copy(conversations = mutation.conversations)
         is HomeMutation.ConversationOpened -> state.copy(
+            pinPrompt = null,
             messages = mutation.messages,
             attachments = emptyList(),
             isSending = false,
@@ -223,7 +228,7 @@ internal object HomeReducer {
                     card.copy(snapshot = card.snapshot.copy(phase = phase))
                 },
             )
-        }.copy(isSending = false)
+        }.copy(isSending = false, pinPrompt = null)
     }
 
     private fun updateMessage(

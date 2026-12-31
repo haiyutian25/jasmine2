@@ -10,10 +10,12 @@ import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
 import com.jasmine.domain.model.ChatCompaction
 import com.jasmine.domain.model.ChatCompactionPhase
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatCompactionReason
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversationSummary
 import com.jasmine.domain.model.ChatModelProfile
+import com.jasmine.domain.model.ChatPinChoice
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatToolRecord
@@ -86,12 +88,15 @@ internal data class ChatMessageUi(
     val isThinking: Boolean get() = isStreaming && reasoning.isNotBlank() && reasoningSeconds == null
 }
 
+internal data class PinPrompt(val id: Long, val manual: Boolean, val choices: List<ChatPinChoice>)
+
 internal data class HomeUiState(
     val messages: List<ChatMessageUi> = emptyList(),
     val conversations: List<ChatConversationSummary> = emptyList(),
     val input: String = "",
     val attachments: List<String> = emptyList(),
     val isSending: Boolean = false,
+    val pinPrompt: PinPrompt? = null,
     /** 正在从历史记录加载某条会话，界面已切到聊天页并显示加载中。 */
     val isLoadingConversation: Boolean = false,
     val config: ChatProviderConfig = ChatProviderConfig(),
@@ -136,10 +141,21 @@ internal sealed interface UpdateInstallUi {
     data class Failed(val error: AppError) : UpdateInstallUi
 }
 
+internal val HomeUiState.activeProfile: ChatModelProfile?
+    get() = modelProfiles.firstOrNull { it.model == config.model || it.id == config.model }
+
+internal val ChatProviderConfig.isConfigured: Boolean
+    get() = model.isNotBlank() && baseUrl.isNotBlank() && apiKey.isNotBlank()
+
+internal val HomeUiState.canCompact: Boolean
+    get() = !isSending && !isLoadingConversation && config.isConfigured &&
+        messages.any { it.role == ChatRole.USER }
+
 internal sealed interface HomeUiEvent {
     data class ChatInputChanged(val text: String) : HomeUiEvent
     data object SendMessage : HomeUiEvent
     data object CancelGeneration : HomeUiEvent
+    data class ResolvePins(val promptId: Long, val selected: List<Long>?) : HomeUiEvent
     /** 清空当前对话，开启新会话。 */
     data object NewConversation : HomeUiEvent
     /** 打开一条历史会话。 */
@@ -154,6 +170,7 @@ internal sealed interface HomeUiEvent {
         val previousId: String? = null,
     ) : HomeUiEvent
     data class DeleteModelProfile(val id: String) : HomeUiEvent
+    data class SaveCompactionSettings(val modelId: String, val settings: ChatCompactionSettings) : HomeUiEvent
     data class SelectModel(val profile: ChatModelProfile) : HomeUiEvent
     data class SelectReasoningEffort(val effort: String) : HomeUiEvent
     /** 动态 UI 动作（按钮/表单/@ToAssistant）触发的下一轮用户消息。 */

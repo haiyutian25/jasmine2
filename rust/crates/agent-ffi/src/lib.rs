@@ -35,6 +35,8 @@ mod generated {
 
 mod context_input;
 use context_input::ContextInput;
+mod pin_request;
+pub use pin_request::{FfiPinChoice, FfiPinDecision};
 
 /// 编译期内嵌产物：预览与运行时消费同一份字节。
 const EMBEDDED_ARTIFACT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent-artifact.json"));
@@ -362,6 +364,12 @@ pub trait FfiSessionListener: Send + Sync {
     fn on_turn_metrics(&self, metrics: FfiTurnMetrics);
     /// 本轮会话结束后推送最新的上下文用量快照。
     fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot);
+    fn on_pin_request(
+        &self,
+        manual: bool,
+        choices: Vec<FfiPinChoice>,
+        decision: Arc<FfiPinDecision>,
+    );
     fn on_compaction(&self, event: FfiCompactionEvent);
     /// 发生一次重试（`layer` 为 `request` / `stream`）。
     fn on_retry(&self, attempt: u32, delay_ms: u64, layer: String);
@@ -372,6 +380,15 @@ struct FfiListenerAdapter {
 }
 
 impl SessionListener for FfiListenerAdapter {
+    fn select_pins(
+        &self,
+        reason: CompactionReason,
+        choices: &[(usize, &agent_protocol::Message)],
+        cancel: &agent_core::CancelToken,
+    ) -> Option<Vec<usize>> {
+        pin_request::select(self.listener.as_ref(), reason, choices, cancel)
+    }
+
     fn on_compaction(&self, event: CompactionEvent) {
         self.listener.on_compaction(event.into());
     }
@@ -1023,13 +1040,18 @@ impl AgentRuntime {
                 runtime_config.api_key = api_key.to_string();
             }
             runtime_config.model = config.id.clone();
+            runtime_config.model_config = Some(config.clone());
             if let Some(settings) = &config.compaction {
+                runtime_config.auto_compact_token_limit =
+                    settings.token_limit(runtime_config.resolved_context_window());
+                runtime_config
+                    .compact_prompt
+                    .clone_from(&settings.compact_prompt);
                 runtime_config
                     .context_budget
                     .post_turn_compact_threshold_percent =
                     settings.post_turn_compact_threshold_percent;
             }
-            runtime_config.model_config = Some(config.clone());
         } else {
             runtime_config.model = model_id;
         }
@@ -1630,6 +1652,7 @@ mod tests {
         fn on_finished(&self) {}
         fn on_turn_metrics(&self, _metrics: FfiTurnMetrics) {}
         fn on_context_usage(&self, _snapshot: FfiContextUsageSnapshot) {}
+        fn on_pin_request(&self, _: bool, _: Vec<FfiPinChoice>, _: Arc<FfiPinDecision>) {}
         fn on_compaction(&self, _event: FfiCompactionEvent) {}
         fn on_retry(&self, _attempt: u32, _delay_ms: u64, _layer: String) {}
     }
@@ -1650,6 +1673,7 @@ mod tests {
         Finished,
         TurnMetrics(FfiTurnMetrics),
         ContextUsage(FfiContextUsageSnapshot),
+        PinRequest(bool, Vec<FfiPinChoice>),
         Compaction(FfiCompactionEvent),
         Retry(u32, u64, String),
     }
@@ -1700,6 +1724,16 @@ mod tests {
 
         fn on_context_usage(&self, snapshot: FfiContextUsageSnapshot) {
             let _ = self.sender.send(SessionEvent::ContextUsage(snapshot));
+        }
+
+        fn on_pin_request(
+            &self,
+            manual: bool,
+            choices: Vec<FfiPinChoice>,
+            decision: Arc<FfiPinDecision>,
+        ) {
+            let _ = self.sender.send(SessionEvent::PinRequest(manual, choices));
+            decision.submit(None);
         }
 
         fn on_compaction(&self, event: FfiCompactionEvent) {
@@ -2483,11 +2517,17 @@ mod tests {
         ] {
             let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
             if id.is_none() {
-                for (id, size) in [("wide", 100_000), ("demo", 1_000)] {
+                for (id, size) in [("wide", 100_000), ("demo", 2_000)] {
+                    let compaction = (id == "demo").then(|| {
+                        serde_json::json!({
+                            "autoCompactThresholdPercent": 45, "compactPrompt": "只概括旧对话"
+                        })
+                    });
                     runtime
                         .save_local_custom_model(
                             serde_json::json!({
-                                "id": id, "maxInputTokens": size, "supportsToolCall": true
+                                "id": id, "maxInputTokens": size, "supportsToolCall": true,
+                                "compaction": compaction
                             })
                             .to_string(),
                             None,
@@ -2513,6 +2553,7 @@ mod tests {
             id = Some(handle.conversation_id());
             let mut output = String::new();
             let mut compactions = Vec::new();
+            let mut prompted = false;
             loop {
                 match receiver
                     .recv_timeout(std::time::Duration::from_secs(10))
@@ -2520,7 +2561,15 @@ mod tests {
                 {
                     SessionEvent::Finished => break,
                     SessionEvent::Delta(FfiDeltaKind::Text, text) => output.push_str(&text),
+                    SessionEvent::PinRequest(manual, choices) => {
+                        assert!(!manual && !prompted);
+                        assert_eq!(choices.len(), 2);
+                        assert_eq!(choices[0].text, "旧问题");
+                        assert_eq!(choices[1].text, "旧回答");
+                        prompted = true;
+                    }
                     SessionEvent::Compaction(event) => {
+                        assert!(prompted);
                         assert!(output.is_empty());
                         compactions.push(event);
                     }
@@ -2539,7 +2588,7 @@ mod tests {
                 assert_eq!(compactions.len(), 3);
                 assert_eq!(compactions[0].phase, FfiCompactionPhase::Started);
                 assert_eq!(compactions[0].reason, FfiCompactionReason::Budget);
-                assert_eq!(compactions[0].context_size, Some(1_000));
+                assert_eq!(compactions[0].context_size, Some(2_000));
                 assert_eq!(compactions[1].phase, FfiCompactionPhase::Progress);
                 assert_eq!(compactions[1].summary_chars, 4);
                 assert_eq!(compactions[2].phase, FfiCompactionPhase::Completed);
@@ -2559,10 +2608,7 @@ mod tests {
         assert!(requests[1..].iter().all(|r| r["model"] == "demo"));
         let summary = &requests[1];
         assert!(summary.get("tools").is_none());
-        assert_eq!(
-            summary["messages"][3]["content"],
-            agent_runtime::compact::SUMMARIZATION_PROMPT
-        );
+        assert_eq!(summary["messages"][3]["content"], "只概括旧对话");
         assert!(!summary.to_string().contains("新问题"));
         for request in &requests[2..] {
             assert!(request["tools"].is_array());

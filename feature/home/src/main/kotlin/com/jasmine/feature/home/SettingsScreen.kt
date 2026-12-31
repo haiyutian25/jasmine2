@@ -113,6 +113,7 @@ import com.jasmine.core.ui.asString
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
 import com.jasmine.domain.model.AppUpdateInfo
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.NavigationStyle
 import kotlin.math.roundToInt
@@ -131,6 +132,7 @@ internal enum class SettingsPage {
     NAVIGATION_STYLE,
     PREVIEW,
     MODEL_PROVIDER,
+    CONTEXT,
     UPDATE,
     ABOUT,
     CRASH_LOG,
@@ -159,11 +161,13 @@ internal fun SettingsRoute(
     onExportCrashLogs: () -> Unit,
     onExportAppLogs: () -> Unit,
     onRefreshAppLogs: () -> Unit,
+    onSaveCompaction: (String, ChatCompactionSettings) -> Unit,
+    initialPage: SettingsPage = SettingsPage.MENU,
 ) {
-    var page by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
+    var page by rememberSaveable { mutableStateOf(initialPage) }
     val menuScroll = rememberScrollState()
     // 子页面回菜单，菜单退出设置；系统返回键与悬浮按钮走同一条路径。
-    val onUp: () -> Unit = { if (page == SettingsPage.MENU) onBack() else page = SettingsPage.MENU }
+    val onUp: () -> Unit = { if (page == initialPage) onBack() else page = initialPage }
 
     BackHandler(onBack = onUp)
 
@@ -195,6 +199,7 @@ internal fun SettingsRoute(
                         onOpenNavigation = { page = SettingsPage.NAVIGATION_STYLE },
                         onOpenPreview = { page = SettingsPage.PREVIEW },
                         onOpenModelProvider = { page = SettingsPage.MODEL_PROVIDER },
+                        onOpenContext = { page = SettingsPage.CONTEXT },
                         onOpenUpdate = { page = SettingsPage.UPDATE },
                         onOpenAbout = { page = SettingsPage.ABOUT },
                         onOpenCrashLog = { page = SettingsPage.CRASH_LOG },
@@ -218,6 +223,12 @@ internal fun SettingsRoute(
                         activeModel = state.config.model,
                         onSave = onSaveModelProfile,
                         onDelete = onDeleteModelProfile,
+                    )
+
+                    SettingsPage.CONTEXT -> ContextSettingsPage(
+                        profile = state.activeProfile,
+                        onSave = onSaveCompaction,
+                        onOpenModels = { page = SettingsPage.MODEL_PROVIDER },
                     )
 
                     SettingsPage.UPDATE -> UpdatePage(
@@ -277,6 +288,7 @@ private fun SettingsMenuPage(
     onOpenNavigation: () -> Unit,
     onOpenPreview: () -> Unit,
     onOpenModelProvider: () -> Unit,
+    onOpenContext: () -> Unit,
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenCrashLog: () -> Unit,
@@ -311,6 +323,13 @@ private fun SettingsMenuPage(
 
             SettingsSectionLabel(stringResource(R.string.settings_section_app))
             SettingsGroup {
+                SettingsMenuRow(
+                    icon = LucideR.drawable.lucide_ic_layers,
+                    title = stringResource(R.string.context_settings),
+                    tone = MenuTone.Teal,
+                    onClick = onOpenContext,
+                )
+                SettingsGroupDivider()
                 SettingsMenuRow(
                     icon = LucideR.drawable.lucide_ic_monitor_play,
                     title = stringResource(R.string.settings_preview),
@@ -388,7 +407,7 @@ internal fun SettingsMenuLayout(title: String, content: @Composable ColumnScope.
 }
 
 @Composable
-private fun SettingsSectionLabel(text: String) {
+internal fun SettingsSectionLabel(text: String) {
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
@@ -398,7 +417,7 @@ private fun SettingsSectionLabel(text: String) {
 }
 
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = SettingsCardShape,
         color = MaterialTheme.colorScheme.surface,
@@ -410,7 +429,7 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsGroupDivider(inset: Boolean = true) {
+internal fun SettingsGroupDivider(inset: Boolean = true) {
     HorizontalDivider(
         modifier = Modifier.padding(start = if (inset) 62.dp else 16.dp, end = 16.dp),
         thickness = 0.5.dp,

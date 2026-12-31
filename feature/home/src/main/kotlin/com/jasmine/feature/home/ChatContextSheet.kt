@@ -1,5 +1,6 @@
 package com.jasmine.feature.home
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,10 +13,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,10 +28,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatUsageByCategory
 import java.util.Locale
@@ -34,7 +41,7 @@ import kotlin.math.roundToInt
 
 /** 原型五类分类的颜色与顺序（系统提示词 / 工具及子智能体 / 对话消息 / 连接器及 MCP / 技能）。 */
 internal data class ContextCategoryStyle(
-    val label: String,
+    @StringRes val label: Int,
     val color: Color,
     val tokens: Long,
 )
@@ -42,11 +49,11 @@ internal data class ContextCategoryStyle(
 internal fun contextCategoryStyles(category: ChatUsageByCategory?): List<ContextCategoryStyle> {
     val usage = category ?: ChatUsageByCategory()
     return listOf(
-        ContextCategoryStyle("系统提示词", Color(0xFF8B5CF6), usage.systemPrompt),
-        ContextCategoryStyle("工具及子智能体", Color(0xFFF59E0B), usage.tools),
-        ContextCategoryStyle("对话消息", Color(0xFF3B82F6), usage.conversation),
-        ContextCategoryStyle("连接器及 MCP", Color(0xFF06B6D4), usage.mcp),
-        ContextCategoryStyle("技能", Color(0xFFA855F7), usage.skills),
+        ContextCategoryStyle(R.string.context_system, Color(0xFF8B5CF6), usage.systemPrompt),
+        ContextCategoryStyle(R.string.context_tools, Color(0xFFF59E0B), usage.tools),
+        ContextCategoryStyle(R.string.context_messages, Color(0xFF3B82F6), usage.conversation),
+        ContextCategoryStyle(R.string.context_connectors, Color(0xFF06B6D4), usage.mcp),
+        ContextCategoryStyle(R.string.context_skills, Color(0xFFA855F7), usage.skills),
     )
 }
 
@@ -89,6 +96,49 @@ internal fun contextCategoryPercent(tokens: Long, size: Long?): Double? {
 internal fun ChatContextSheetContent(
     usage: ChatContextUsage?,
     fallbackSize: Long?,
+    settings: ChatCompactionSettings,
+    canCompact: Boolean,
+    onCompact: () -> Unit,
+    onManage: () -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ContextUsageDetails(usage, fallbackSize)
+        val post = settings.postTurnCompactThresholdPercent
+        val window = fallbackSize ?: usage?.contextSize
+        val trigger = settings.triggerLabel(window)
+        val postHint = when {
+            post == 0 -> null
+            window == null -> stringResource(R.string.context_post_no_window)
+            else -> stringResource(R.string.context_post_summary, post)
+        }
+        Text(
+            listOfNotNull(trigger, postHint).joinToString("\n"),
+            modifier = Modifier.padding(vertical = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Button(onClick = onCompact, enabled = canCompact, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.context_compact_now))
+        }
+        Text(
+            stringResource(if (canCompact) R.string.context_manual_hint else R.string.context_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        TextButton(onClick = onManage) { Text(stringResource(R.string.context_settings)) }
+    }
+}
+
+@Composable
+private fun ContextUsageDetails(
+    usage: ChatContextUsage?,
+    fallbackSize: Long?,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val card = colorScheme.surface
@@ -102,18 +152,15 @@ internal fun ChatContextSheetContent(
     val remaining = size?.let { (it - totalTokens).coerceAtLeast(0L) }
     val styles = contextCategoryStyles(category)
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(if (usage?.isEstimated == true) "压缩后上下文（估算）" else "上下文", color = sub, fontSize = 13.sp)
+            val title = if (usage?.isEstimated == true) R.string.context_estimated else R.string.context_usage
+            Text(stringResource(title), color = sub, fontSize = 13.sp)
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = formatCompactTokens(totalTokens),
@@ -132,9 +179,9 @@ internal fun ChatContextSheetContent(
             }
             Text(
                 text = if (size != null && percent != null) {
-                    "已用 $percent% · 剩余 ${formatCompactTokens(remaining ?: 0L)}"
+                    stringResource(R.string.context_remaining, percent, formatCompactTokens(remaining ?: 0L))
                 } else {
-                    "容量未配置"
+                    stringResource(R.string.context_no_size)
                 },
                 color = sub,
                 fontSize = 13.sp,
@@ -149,7 +196,7 @@ internal fun ChatContextSheetContent(
                 }
             }
             Text(
-                "收到模型用量后将更新分类明细",
+                stringResource(R.string.context_pending_usage),
                 color = sub,
                 fontSize = 13.sp,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp),
@@ -205,7 +252,7 @@ internal fun ChatContextSheetContent(
                             .background(style.color),
                     )
                     Text(
-                        text = style.label,
+                        text = stringResource(style.label),
                         color = ink,
                         fontSize = 15.sp,
                         modifier = Modifier.weight(1f),

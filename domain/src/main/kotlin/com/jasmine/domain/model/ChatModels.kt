@@ -68,8 +68,17 @@ data class ChatReasoningEffortTable(
     val options: List<ChatReasoningEffortOption>,
 )
 
+/** id 仅标识本次压缩中的一条消息，允许正文相同的消息独立选择。 */
+data class ChatPinChoice(val id: Long, val role: ChatRole, val text: String, val pinned: Boolean)
+
 /** Agent 流式对话事件。 */
 sealed interface ChatStreamEvent {
+    /** null 跳过并保留原状，空列表表示用户确认取消所有可选消息的固定。 */
+    class PinRequest(
+        val manual: Boolean,
+        val choices: List<ChatPinChoice>,
+        val respond: (List<Long>?) -> Unit,
+    ) : ChatStreamEvent
     data class Delta(val kind: ChatDeltaKind, val text: String) : ChatStreamEvent
     data class ToolCall(val callId: String, val name: String, val arguments: String) : ChatStreamEvent
     data class ToolResult(

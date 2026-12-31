@@ -15,8 +15,40 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.agent_ffi.FfiLocalCustomModels
 
 class ContextInputTest {
+    @Test
+    fun compactionUpdateKeepsModelFieldsAndVisibility() {
+        val models = FfiLocalCustomModels(
+            modelsJson = """[{"id":"shown"},{"id":"hidden","temperature":0.3,"compaction":{"compactPrompt":"old"}}]""",
+            availableModels = listOf("shown"),
+            path = "",
+        )
+        val settings = ChatCompactionSettings(autoCompactTokenLimit = 2000)
+        assertTrue(models.updateCompaction("hidden", settings) { json, visible ->
+            assertFalse(visible)
+            val updated = Json.parseToJsonElement(json).jsonObject
+            assertEquals("hidden", updated.getValue("id").jsonPrimitive.content)
+            assertEquals("0.3", updated.getValue("temperature").jsonPrimitive.content)
+            assertEquals(settings, updated.getValue("compaction").jsonObject.toCompactionSettings())
+        })
+        assertTrue(models.updateCompaction("shown", settings) { _, visible -> assertTrue(visible) })
+        assertFalse(models.updateCompaction("missing", settings) { _, _ -> error("不可新增模型") })
+    }
+
+    @Test
+    fun compactionLimitsAndMultilinePromptRoundTripIndependently() {
+        val fixed = ChatCompactionSettings(autoCompactTokenLimit = 4_000_000_000L, compactPrompt = "保留约束\n列出待办")
+        val percent = ChatCompactionSettings(autoCompactThresholdPercent = 72, postTurnCompactThresholdPercent = 85)
+        for (settings in listOf(fixed, percent)) {
+            assertEquals(settings, settings.toSettingsJson().toCompactionSettings())
+        }
+        val partial = Json.parseToJsonElement("""{"autoCompactThresholdPercent":70,"compactPrompt":" "}""")
+        assertEquals(ChatCompactionSettings(autoCompactThresholdPercent = 70), partial.jsonObject.toCompactionSettings())
+        assertFalse(fixed.copy(compactPrompt = "").toSettingsJson().containsKey("compactPrompt"))
+    }
+
     @Test
     fun onlyStandaloneCommandsBypassInference() {
         assertTrue(" /compact\n".isCompactCommand())

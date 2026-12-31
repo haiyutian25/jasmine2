@@ -5,6 +5,8 @@ import com.jasmine.domain.model.ChatCompactionPhase
 import com.jasmine.domain.model.ChatCompactionReason
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatDeltaKind
+import com.jasmine.domain.model.ChatProviderConfig
+import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatUsageByCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +36,26 @@ class ChatCompactionTest {
 
     private fun HomeUiState.receive(snapshot: ChatCompaction): HomeUiState =
         HomeReducer.reduce(this, HomeMutation.ChatCompactionUpdated(2, snapshot, "a"))
+
+    @Test
+    fun manualActionPreservesDraftAndAttachmentsAndDoesNotCreateACommandBubble() {
+        val user = ChatMessageUi(1, ChatRole.USER, "已有消息")
+        val draft = HomeUiState(
+            config = ChatProviderConfig(model = "active", baseUrl = "https://example.invalid", apiKey = "fixture"),
+            input = "待发送",
+            attachments = listOf("照片"),
+            messages = listOf(user),
+        )
+        assertTrue(draft.canCompact)
+        assertFalse(draft.copy(config = ChatProviderConfig(model = "active")).canCompact)
+        assertFalse(draft.copy(messages = emptyList()).canCompact)
+        assertFalse(draft.copy(isLoadingConversation = true).canCompact)
+        val started = HomeReducer.reduce(draft, HomeMutation.ChatSendStarted(2, 3, "/compact", SendSource.COMPONENT_ACTION))
+        assertFalse(started.canCompact)
+        assertEquals(draft.input, started.input)
+        assertEquals(draft.attachments, started.attachments)
+        assertEquals(listOf(user), started.messages.filter { it.role == ChatRole.USER })
+    }
 
     @Test
     fun manualCompactionKeepsTheStatusCardWithoutAddingAUserPrompt() {

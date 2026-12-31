@@ -83,6 +83,11 @@ internal fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    state.pinPrompt?.let { prompt ->
+        PinBeforeCompactionDialog(prompt) { selected ->
+            viewModel.onEvent(HomeUiEvent.ResolvePins(prompt.id, selected))
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -239,6 +244,9 @@ internal fun HomeScreen(
                     onSaveConfig = { config -> viewModel.onEvent(HomeUiEvent.SaveConfig(config)) },
                     onSaveModelProfile = { profile, previousId ->
                         viewModel.onEvent(HomeUiEvent.SaveModelProfile(profile, previousId))
+                    },
+                    onSaveCompaction = { id, settings ->
+                        viewModel.onEvent(HomeUiEvent.SaveCompactionSettings(id, settings))
                     },
                     onDeleteModelProfile = { id ->
                         viewModel.onEvent(HomeUiEvent.DeleteModelProfile(id))

@@ -32,6 +32,7 @@ internal sealed interface HomeMutation {
     ) : HomeMutation
     data class ChatDeltaReceived(val id: Long, val kind: ChatDeltaKind, val text: String) : HomeMutation
     data class ChatReasoningFinished(val id: Long, val seconds: Int) : HomeMutation
+    data class PinPromptChanged(val prompt: PinPrompt?) : HomeMutation
     data class ChatCompactionUpdated(
         val id: Long,
         val snapshot: ChatCompaction,

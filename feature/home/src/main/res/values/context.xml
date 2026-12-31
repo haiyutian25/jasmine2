@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pin_manual">手动压缩</string>
+    <string name="pin_auto">自动压缩</string>
+    <string name="pin_title">压缩前要固定消息吗？</string>
+    <string name="pin_description">勾选要保留原文的消息。固定消息会持续占用本对话的上下文。跳过会保留原有固定状态。</string>
+    <string name="pin_user">你</string>
+    <string name="pin_assistant">助手</string>
+    <string name="pin_existing">%1$s · 已固定</string>
+    <string name="pin_confirm">固定并压缩</string>
+    <string name="pin_update">更新固定并压缩</string>
+    <string name="pin_clear">取消固定并压缩</string>
+    <string name="pin_skip">跳过，继续压缩</string>
+    <string name="pin_expand">查看全文</string>
+    <string name="pin_collapse">收起</string>
+    <string name="context_usage">上下文</string>
+    <string name="context_estimated">压缩后上下文（估算）</string>
+    <string name="context_remaining">已用 %1$d%% · 剩余 %2$s</string>
+    <string name="context_no_size">容量未配置</string>
+    <string name="context_pending_usage">收到模型用量后将更新分类明细</string>
+    <string name="context_system">系统提示词</string>
+    <string name="context_tools">工具及子智能体</string>
+    <string name="context_messages">对话消息</string>
+    <string name="context_connectors">连接器及 MCP</string>
+    <string name="context_skills">技能</string>
+    <string name="context_settings">上下文管理</string>
+    <string name="context_scope">设置仅用于当前模型，下一次请求生效。摘要会消耗模型用量，聊天记录完整保留。</string>
+    <string name="context_auto">自动压缩</string>
+    <string name="context_ratio">按比例</string>
+    <string name="context_count">按 Token 数</string>
+    <string name="context_auto_limit">自动压缩阈值</string>
+    <string name="context_tokens_error">请输入大于 0 的整数</string>
+    <string name="context_ratio_error">请输入 1 到 90 之间的整数</string>
+    <plurals name="context_trigger_percent">
+        <item quantity="other">预计用量达到 %1$d%%（%2$,d Token）时自动压缩旧对话</item>
+    </plurals>
+    <plurals name="context_trigger_tokens">
+        <item quantity="other">预计用量达到 %1$,d Token 时自动压缩旧对话</item>
+    </plurals>
+    <string name="context_unknown_window">未配置上下文容量，按比例压缩暂不生效。可改用固定 Token 数。</string>
+    <string name="context_cap" formatted="false">固定阈值最高按当前上下文容量的 90% 生效。</string>
+    <string name="context_post_turn">回合结束后自动压缩</string>
+    <string name="context_post_hint">收到完整回答后，再检查一次用量。</string>
+    <string name="context_post_limit">回合结束压缩阈值</string>
+    <string name="context_post_error">请输入 1 到 100 之间的整数</string>
+    <string name="context_post_budget" formatted="false">按可用容量（窗口的 95%）计算。达到上面的自动压缩阈值也会触发。</string>
+    <string name="context_post_no_window">未配置上下文容量，回合结束时只能按固定 Token 数检查。</string>
+    <string name="context_post_summary">回合结束时也会检查可用容量的 %1$d%%</string>
+    <string name="context_prompt">摘要提示词</string>
+    <string name="context_prompt_hint">手动和自动压缩都使用这段指令。留空使用内置提示词。</string>
+    <string name="context_prompt_custom">自定义提示词</string>
+    <string name="context_prompt_default">例如，保留关键决定、约束和未完成的任务。</string>
+    <string name="context_reset_prompt">恢复默认提示词</string>
+    <string name="context_saved">已保存当前模型的上下文设置</string>
+    <string name="context_save_failed">保存失败，原有设置未更改，请重试</string>
+    <string name="context_compact_now">立即压缩</string>
+    <string name="context_manual_hint">使用当前模型生成摘要，保留完整聊天记录</string>
+    <string name="context_unavailable">请选择模型，并在已有对话空闲时压缩</string>
+</resources>

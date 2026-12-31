@@ -29,6 +29,92 @@ fn turn(
 }
 
 #[test]
+fn manual_pin_selection_is_by_position_and_skip_keeps_previous_pins() {
+    let history = [
+        Message::user("same"),
+        Message::user("same"),
+        Message::assistant("answer"),
+        Message::user(format_summary_text("previous")),
+    ];
+    let run = |history: &[Message], ids, fail: bool| {
+        let listener = RecordingListener::new();
+        *listener.pin_choices.lock().unwrap() = ids;
+        let provider = if fail {
+            ScriptedProvider::new(vec![ChatResponse::default()])
+        } else {
+            ScriptedProvider::new(vec![final_answer()])
+        };
+        let result = run_session_with_history_collect(
+            &artifact(vec![], vec![], Some(model_decl())),
+            &ToolRegistry::new(),
+            &provider,
+            &settings(),
+            history,
+            "/compact",
+            &listener,
+            None,
+            &CancelToken::new(),
+        );
+        assert_eq!(
+            listener.pin_prompts.lock().unwrap().as_slice(),
+            &[(CompactionReason::Manual, vec![0, 1, 2])]
+        );
+        assert_eq!(result.result.is_err(), fail);
+        result.messages[1..].to_vec()
+    };
+    let saved = run(&history, Some(vec![1, 2, 3, 999]), false);
+    assert_eq!(saved.len(), 4);
+    assert!(!saved[0].context.is_pinned());
+    assert!(saved[1].context.is_pinned() && saved[2].context.is_pinned());
+    assert_eq!(saved[2].role, Role::Assistant);
+    assert!(!saved[3].context.is_pinned());
+    let same = run(&saved, None, false);
+    assert_eq!(same[..3], saved[..3]);
+    let unpinned = run(&saved, Some(vec![]), false);
+    assert!(unpinned.iter().all(|m| !m.context.is_pinned()));
+    assert_eq!(unpinned.len(), 3);
+    assert_eq!(run(&saved, Some(vec![]), true), saved);
+}
+
+#[test]
+fn budget_prompt_excludes_pending_input_and_reuses_choice_during_retry() {
+    let mut cfg = settings();
+    cfg.initial_context_tokens = Some(95_000);
+    let listener = RecordingListener::new();
+    *listener.pin_choices.lock().unwrap() = Some(vec![1]);
+    let provider = ScriptedProvider::with_outcomes(vec![
+        Err(ModelError::ContextWindowExceeded("full".into())),
+        Ok(final_answer()),
+        Ok(final_answer()),
+    ]);
+    let result = run_session_with_history_collect(
+        &artifact(vec![], vec![], Some(model_decl())),
+        &ToolRegistry::new(),
+        &provider,
+        &cfg,
+        &[Message::user("question"), Message::assistant("answer")],
+        "next",
+        &listener,
+        None,
+        &CancelToken::new(),
+    );
+    result.result.unwrap();
+    assert_eq!(
+        listener.pin_prompts.lock().unwrap().as_slice(),
+        &[(CompactionReason::Budget, vec![0, 1])]
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[2]
+            .messages
+            .iter()
+            .any(|m| m.context.is_pinned() && m.content == "answer")
+    );
+    assert_eq!(requests[2].messages.last().unwrap().content, "next");
+}
+
+#[test]
 fn rejected_upload_is_not_silently_resent_as_text() {
     use agent_protocol::MediaPart;
     use agent_protocol::error::UNKNOWN_INPUT_FILE;

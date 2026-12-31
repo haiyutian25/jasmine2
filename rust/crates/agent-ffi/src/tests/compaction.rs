@@ -23,7 +23,7 @@ fn manual_summary_uses_one_standard_chat_request() {
         "data: {\"choices\":[{\"delta\":{\"content\":\"notes\"},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n"
     );
-    let body = manual_summary_request(None, "/v1/chat/completions", reply);
+    let body = manual_summary_request(None, "/v1/chat/completions", reply, None);
     let messages = body["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 4);
     assert_eq!(messages[1]["content"], "question");
@@ -41,7 +41,7 @@ fn manual_summary_uses_one_standard_responses_request() {
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"notes\"}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n"
     );
-    let body = manual_summary_request(Some("responses"), "/v1/responses", reply);
+    let body = manual_summary_request(Some("responses"), "/v1/responses", reply, None);
     assert!(body["instructions"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(
         body,
@@ -58,7 +58,23 @@ fn manual_summary_uses_one_standard_responses_request() {
     );
 }
 
-fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) -> serde_json::Value {
+#[test]
+fn manual_summary_reads_saved_instructions_after_restart() {
+    let reply = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"notes\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let prompt = "保留约束\n列出待办";
+    let body = manual_summary_request(None, "/v1/chat/completions", reply, Some(prompt));
+    assert_eq!(body["messages"][3]["content"], prompt);
+}
+
+fn manual_summary_request(
+    api: Option<&str>,
+    path: &str,
+    reply: &'static str,
+    prompt: Option<&str>,
+) -> serde_json::Value {
     use std::io::Write;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -86,17 +102,20 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
     let saved = runtime
         .save_local_custom_model(
             json!({"id":"demo","maxInputTokens":100_000,
-            "compaction":{"tokenBudget":true,"postTurnCompactThresholdPercent":80}})
+            "compaction":{"tokenBudget":true,"postTurnCompactThresholdPercent":80,"compactPrompt":prompt}})
             .to_string(),
             None,
             None,
         )
         .unwrap();
     let models: serde_json::Value = serde_json::from_str(&saved.models_json).unwrap();
-    assert_eq!(
-        models[0]["compaction"],
-        json!({"postTurnCompactThresholdPercent": 80})
-    );
+    let mut expected = json!({"postTurnCompactThresholdPercent": 80});
+    if let Some(prompt) = prompt {
+        expected["compactPrompt"] = json!(prompt);
+    }
+    assert_eq!(models[0]["compaction"], expected);
+    drop(runtime);
+    let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
     let mut request = request_for(&id, port, "/compact");
     request.api = api.map(str::to_owned);
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -105,13 +124,22 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
         .unwrap();
     let mut calls = None;
     let mut summary = None;
+    let mut prompted = false;
     loop {
         match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
             SessionEvent::Finished => break,
+            SessionEvent::PinRequest(manual, choices) => {
+                assert!(manual && !prompted);
+                assert_eq!(choices.len(), 2);
+                assert!(!choices[0].assistant && choices[1].assistant);
+                assert!(choices.iter().all(|c| !c.pinned));
+                prompted = true;
+            }
             SessionEvent::Compaction(e) if e.phase == FfiCompactionPhase::Completed => {
                 assert_eq!(e.reason, FfiCompactionReason::Manual);
                 summary = e.summary;
             }
+            SessionEvent::Compaction(_) => assert!(prompted),
             SessionEvent::TurnMetrics(metrics) => calls = Some(metrics.model_calls),
             SessionEvent::Error(code, _) => panic!("summary failed: {code}"),
             SessionEvent::Delta(..) => panic!("unexpected chat output"),
@@ -119,6 +147,7 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
         }
     }
     assert_eq!(calls, Some(1));
+    assert!(prompted);
     assert_eq!(summary.as_deref(), Some("notes"));
     let (headers, body) = server.join().unwrap();
     assert!(headers.starts_with(&format!("POST {path} ")));

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import com.jasmine.core.common.IoDispatcher
 import com.jasmine.core.logger.Logger
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatContextInput
 import com.jasmine.domain.model.ChatContextUsage
 import com.jasmine.domain.model.ChatConversation
@@ -13,6 +14,8 @@ import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortOption
 import com.jasmine.domain.model.ChatReasoningEffortTable
+import com.jasmine.domain.model.ChatPinChoice
+import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.ChatStreamEvent
 import com.jasmine.domain.model.ChatUsageByCategory
 import com.jasmine.domain.model.isCompactCommand
@@ -47,6 +50,8 @@ import uniffi.agent_ffi.FfiContextUsageSnapshot
 import uniffi.agent_ffi.FfiConversation
 import uniffi.agent_ffi.FfiConversationSummary
 import uniffi.agent_ffi.FfiDeltaKind
+import uniffi.agent_ffi.FfiPinChoice
+import uniffi.agent_ffi.FfiPinDecision
 import uniffi.agent_ffi.FfiUsageByCategory
 import uniffi.agent_ffi.FfiSessionListener
 import uniffi.agent_ffi.FfiTurnMetrics
@@ -162,6 +167,16 @@ class AgentChatRepositoryImpl @Inject constructor(
 
             override fun onContextUsage(snapshot: FfiContextUsageSnapshot) {
                 trySendBlocking(ChatStreamEvent.ContextUsage(snapshot.toDomain(resolveContextSize(loadConfig().model))))
+            }
+
+            override fun onPinRequest(manual: Boolean, choices: List<FfiPinChoice>, decision: FfiPinDecision) {
+                val items = choices.map {
+                    ChatPinChoice(it.id, if (it.assistant) ChatRole.ASSISTANT else ChatRole.USER, it.text, it.pinned)
+                }
+                val request = ChatStreamEvent.PinRequest(manual, items) { ids ->
+                    decision.use { it.submit(ids) }
+                }
+                if (trySendBlocking(request).isFailure) decision.close()
             }
 
             override fun onCompaction(event: FfiCompactionEvent) {
@@ -425,6 +440,15 @@ class AgentChatRepositoryImpl @Inject constructor(
         return listModelProfiles()
     }
 
+    override fun saveCompactionSettings(modelId: String, settings: ChatCompactionSettings): Boolean {
+        val agentRuntime = runtime.getOrNull() ?: return false
+        return attempt {
+            agentRuntime.listLocalCustomModels().updateCompaction(modelId, settings) { json, visible ->
+                agentRuntime.saveLocalCustomModel(json, modelId, visible)
+            }
+        }.getOrDefault(false)
+    }
+
     override fun deleteModelProfile(id: String): List<ChatModelProfile> {
         val agentRuntime = runtime.getOrNull() ?: return emptyList()
         attempt { agentRuntime.deleteLocalCustomModel(id) }.onFailure { error ->
@@ -471,15 +495,7 @@ class AgentChatRepositoryImpl @Inject constructor(
 
     private fun resolveContextSize(modelId: String): Long? {
         if (modelId.isBlank()) return null
-        return listModelProfiles().firstOrNull { it.model == modelId || it.id == modelId }?.let { profile ->
-            val lengths = profile.contextLengths.filter { it > 0 && (profile.maxInputTokens == null || it <= profile.maxInputTokens!!) }
-                .distinct()
-                .sorted()
-            when {
-                lengths.size >= 2 -> profile.defaultContextLength?.takeIf { it in lengths } ?: lengths.first()
-                else -> profile.maxInputTokens
-            }
-        }
+        return listModelProfiles().firstOrNull { it.model == modelId || it.id == modelId }?.effectiveContextSize
     }
 
     private fun loadModelMeta(): Map<String, ModelMeta> {

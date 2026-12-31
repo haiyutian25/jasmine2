@@ -36,9 +36,12 @@ enum class ChatCompactionReason { BUDGET, CONTEXT_LIMIT, POST_TURN, MANUAL }
 fun String.isCompactCommand(input: ChatContextInput = ChatContextInput()): Boolean =
     trim() == "/compact" && input.isEmpty
 
-/** 回合结束时的摘要阈值，0 表示关闭。 */
+/** 未指定自动阈值时使用窗口的 90%。比例和 Token 数二选一，回合结束阈值为 0 表示关闭。 */
 data class ChatCompactionSettings(
     val postTurnCompactThresholdPercent: Int = 0,
+    val autoCompactThresholdPercent: Int? = null,
+    val autoCompactTokenLimit: Long? = null,
+    val compactPrompt: String? = null,
 )
 
 /**
@@ -93,6 +96,18 @@ data class ChatModelProfile(
     val supportsAudio: Boolean? = null,
     val compaction: ChatCompactionSettings? = null,
 ) {
+    /** 与 Rust 的 resolve_session_context_budget 保持一致。 */
+    val effectiveContextSize: Long?
+        get() {
+            val lengths = contextLengths.filter { it > 0 && (maxInputTokens == null || it <= maxInputTokens) }
+                .distinct().sorted()
+            return if (lengths.size >= 2) {
+                defaultContextLength?.takeIf { it in lengths } ?: lengths.first()
+            } else {
+                maxInputTokens?.takeIf { it > 0 }
+            }
+        }
+
     /** 列表展示名：服务商名-模型名（与原型一致）。 */
     val displayName: String
         get() = listOf(providerName.trim(), model.ifBlank { id }.trim())

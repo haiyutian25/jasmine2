@@ -120,6 +120,7 @@ import com.jasmine.core.designsystem.floating.FloatingTopBarStyle
 import com.jasmine.core.ui.asString
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
+import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatModelProfile
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatReasoningEffortTable
@@ -156,6 +157,7 @@ internal fun HomeScreenContent(
     onRemoveAttachment: (Int) -> Unit,
     onSaveConfig: (ChatProviderConfig) -> Unit,
     onSaveModelProfile: (ChatModelProfile, String?) -> Unit = { _, _ -> },
+    onSaveCompaction: (String, ChatCompactionSettings) -> Unit,
     onDeleteModelProfile: (String) -> Unit = {},
     onSelectModel: (ChatModelProfile) -> Unit = {},
     onSelectReasoningEffort: (String) -> Unit = {},
@@ -195,20 +197,12 @@ internal fun HomeScreenContent(
         .trim()
         .ifBlank { composerEffortTable.defaultValue }
     var showContextSheet by rememberSaveable { mutableStateOf(false) }
-    val activeProfile = state.modelProfiles.firstOrNull {
-        it.model == state.config.model || it.id == state.config.model
+    var settingsStart by rememberSaveable { mutableStateOf(SettingsPage.MENU) }
+    LaunchedEffect(state.isSettingsOpen) {
+        if (!state.isSettingsOpen) settingsStart = SettingsPage.MENU
     }
-    val contextFallbackSize = activeProfile?.let { profile ->
-        val lengths = profile.contextLengths
-            .filter { it > 0 && (profile.maxInputTokens == null || it <= profile.maxInputTokens!!) }
-            .distinct()
-            .sorted()
-        if (lengths.size >= 2) {
-            profile.defaultContextLength?.takeIf { it in lengths } ?: lengths.first()
-        } else {
-            profile.maxInputTokens
-        }
-    }
+    val activeProfile = state.activeProfile
+    val contextFallbackSize = activeProfile?.effectiveContextSize
     val contextPercent = contextUsagePercent(state.contextUsage, contextFallbackSize)
     var hint by remember { mutableStateOf("") }
     LaunchedEffect(hint) {
@@ -503,6 +497,17 @@ internal fun HomeScreenContent(
             ChatContextSheetContent(
                 usage = state.contextUsage,
                 fallbackSize = contextFallbackSize,
+                settings = activeProfile?.compaction ?: ChatCompactionSettings(),
+                canCompact = state.canCompact,
+                onCompact = {
+                    showContextSheet = false
+                    onSendPrompt("/compact")
+                },
+                onManage = {
+                    showContextSheet = false
+                    settingsStart = SettingsPage.CONTEXT
+                    onOpenSettings()
+                },
             )
         }
     }
@@ -510,6 +515,8 @@ internal fun HomeScreenContent(
     if (state.isSettingsOpen) {
         SettingsRoute(
             state = state,
+            initialPage = settingsStart,
+            onSaveCompaction = onSaveCompaction,
             onBack = onDismissSettings,
             onSelectNavigationStyle = onSelectNavigationStyle,
             onSelectAppTheme = onSelectAppTheme,
@@ -696,7 +703,7 @@ private fun ContextUsageButton(
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = stringResource(R.string.context_usage), onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1192,6 +1199,7 @@ private fun HomeContentPreview() {
             onRemoveAttachment = {},
             onSaveConfig = {},
             onSaveModelProfile = { _, _ -> },
+            onSaveCompaction = { _, _ -> },
             onDeleteModelProfile = {},
             onSelectModel = {},
             onSelectReasoningEffort = {},

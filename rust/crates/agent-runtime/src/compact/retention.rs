@@ -19,6 +19,15 @@ const MAX_RETAINED_AGENT_MESSAGE_TOKENS: usize = 10_000;
 
 type Selected = BTreeMap<usize, Message>;
 
+/// 仅允许选择当前上下文里的完整聊天正文。工具组、内部消息和旧摘要不参与。
+pub(crate) fn can_pin(message: &Message) -> bool {
+    !message.context.incomplete
+        && message.context.kind == ContextKind::Ordinary
+        && !message.content.trim().is_empty()
+        && message.tool_calls.is_empty()
+        && (is_real_user(message) || message.role == Role::Assistant)
+}
+
 fn item_tokens(message: &Message) -> usize {
     usize::try_from(estimate_message_tokens(message)).unwrap_or(usize::MAX)
 }

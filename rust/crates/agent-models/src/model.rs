@@ -36,11 +36,33 @@ pub struct ModelContextWindow {
 #[serde(default, rename_all = "camelCase")]
 pub struct CompactionSettings {
     pub post_turn_compact_threshold_percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_token_limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact_prompt: Option<String>,
 }
 
 impl CompactionSettings {
+    /// 比例跟随当前上下文档位变化。未配置时由运行时应用默认的 90% 上限。
+    pub fn token_limit(&self, window: Option<i64>) -> Option<i64> {
+        self.auto_compact_token_limit.or_else(|| {
+            let percent = self.auto_compact_threshold_percent?;
+            let tokens = i128::from(window.filter(|w| *w > 0)?) * i128::from(percent) / 100;
+            Some((tokens as i64).max(1))
+        })
+    }
+
     pub fn validate(&self) -> Result<(), ModelConfigError> {
-        if self.post_turn_compact_threshold_percent > 100 {
+        if self.post_turn_compact_threshold_percent > 100
+            || self
+                .auto_compact_threshold_percent
+                .is_some_and(|p| !(1..=90).contains(&p))
+            || self.auto_compact_token_limit.is_some_and(|n| n <= 0)
+            || (self.auto_compact_threshold_percent.is_some()
+                && self.auto_compact_token_limit.is_some())
+        {
             return Err(ModelConfigError::InvalidModel(
                 "压缩阈值不在有效范围内".into(),
             ));
@@ -193,14 +215,18 @@ pub fn normalize_local_custom_model(value: &Value) -> Result<CustomModel, ModelC
         }
     }
 
-    let compaction: Option<CompactionSettings> = object
+    let mut compaction: Option<CompactionSettings> = object
         .get("compaction")
         .filter(|value| !value.is_null())
         .map(|value| serde_json::from_value(value.clone()))
         .transpose()
         .map_err(|_| ModelConfigError::InvalidModel("压缩配置格式错误".into()))?;
-    if let Some(settings) = &compaction {
+    if let Some(settings) = &mut compaction {
         settings.validate()?;
+        settings.compact_prompt = settings
+            .compact_prompt
+            .take()
+            .filter(|s| !s.trim().is_empty());
     }
     Ok(CustomModel {
         id,
@@ -297,6 +323,31 @@ mod tests {
         }))
         .unwrap();
         assert!(model.context_window.is_none());
+    }
+
+    #[test]
+    fn compaction_settings_follow_window_changes_and_validate_units() {
+        let parse = |settings: Value| {
+            normalize_local_custom_model(&json!({"id":"chat", "compaction":settings}))
+                .map(|model| model.compaction.unwrap())
+        };
+        let pct = parse(json!({"autoCompactThresholdPercent": 75, "compactPrompt":"  "})).unwrap();
+        assert_eq!(pct.token_limit(Some(100_000)), Some(75_000));
+        assert_eq!(pct.token_limit(Some(32_000)), Some(24_000));
+        assert_eq!(pct.token_limit(None), None);
+        assert!(pct.compact_prompt.is_none());
+        let fixed = parse(json!({"autoCompactTokenLimit": 4500})).unwrap();
+        assert_eq!(fixed.token_limit(None), Some(4500));
+        assert_eq!(fixed.token_limit(Some(64_000)), Some(4500));
+        for invalid in [
+            json!({"autoCompactThresholdPercent": 0}),
+            json!({"autoCompactThresholdPercent": 91}),
+            json!({"autoCompactTokenLimit": 0}),
+            json!({"autoCompactTokenLimit": 42, "autoCompactThresholdPercent": 75}),
+            json!({"postTurnCompactThresholdPercent": 101}),
+        ] {
+            assert!(parse(invalid).is_err());
+        }
     }
 
     #[test]

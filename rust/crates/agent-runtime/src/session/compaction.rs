@@ -3,6 +3,38 @@ use super::*;
 use crate::context_budget::approximate_tokens;
 
 impl Session<'_> {
+    /// 选择仅对本次压缩的源位置有效。暂存改动，摘要或落盘失败时不修改旧上下文。
+    fn choose_pins(
+        &self,
+        history: &[Message],
+        reason: CompactionReason,
+    ) -> Result<Option<Vec<Message>>, Failure> {
+        let choices: Vec<_> = history
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| crate::compact::can_pin(m))
+            .collect();
+        let mut source = None;
+        if !choices.is_empty()
+            && let Some(ids) = self.listener.select_pins(reason, &choices, self.cancel)
+        {
+            let selected: std::collections::HashSet<_> = ids.into_iter().collect();
+            for (i, original) in choices {
+                let pin = selected.contains(&i);
+                if pin == original.context.is_pinned() {
+                    continue;
+                }
+                let message = &mut source.get_or_insert_with(|| history.to_vec())[i];
+                message.context.retain_across_windows = pin.then_some(true);
+                if pin && message.role == Role::Assistant {
+                    message.reasoning_content = None;
+                }
+            }
+        }
+        ensure_active(self.cancel)?;
+        Ok(source)
+    }
+
     pub(super) fn audio_route(&self) -> Option<AudioRoute> {
         if !self.config.modalities().1 {
             return None;
@@ -100,6 +132,7 @@ impl Session<'_> {
         reason: CompactionReason,
     ) -> Result<(), Failure> {
         ensure_active(self.cancel)?;
+        let source = self.choose_pins(&messages[1..end], reason)?;
         accum.compactions += 1;
         let mut sink = CompactionSink {
             listener: self.listener,
@@ -123,7 +156,7 @@ impl Session<'_> {
         let result = (|| {
             let (summary, dropped) = self.generate_summary(&messages[..end], accum, &mut sink)?;
             let mut replacement = build_compacted_history_after_retry(
-                &messages[1..end],
+                source.as_deref().unwrap_or(&messages[1..end]),
                 &format_summary_text(&summary),
                 dropped,
             );

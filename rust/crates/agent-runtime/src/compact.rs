@@ -1,6 +1,7 @@
 //! 上下文压缩事件，以及生成模型摘要后的本地历史重建。
 
 mod retention;
+pub(crate) use retention::can_pin;
 pub use retention::{
     RETAINED_MESSAGE_TOKEN_BUDGET, build_compacted_history, build_compacted_history_after_retry,
 };

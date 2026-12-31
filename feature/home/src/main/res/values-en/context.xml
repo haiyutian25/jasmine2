@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pin_manual">Manual compression</string>
+    <string name="pin_auto">Automatic compression</string>
+    <string name="pin_title">Pin messages before compressing?</string>
+    <string name="pin_description">Select messages to keep word for word. Pinned messages use space in this chat’s context. Skipping keeps existing pins unchanged.</string>
+    <string name="pin_user">You</string>
+    <string name="pin_assistant">Assistant</string>
+    <string name="pin_existing">%1$s · Pinned</string>
+    <string name="pin_confirm">Pin and compress</string>
+    <string name="pin_update">Update pins and compress</string>
+    <string name="pin_clear">Unpin and compress</string>
+    <string name="pin_skip">Skip and compress</string>
+    <string name="pin_expand">Show full message</string>
+    <string name="pin_collapse">Show less</string>
+    <string name="context_usage">Context</string>
+    <string name="context_estimated">Context after compression (estimated)</string>
+    <string name="context_remaining">%1$d%% used · %2$s remaining</string>
+    <string name="context_no_size">Context size not set</string>
+    <string name="context_pending_usage">The breakdown will update when the model reports usage.</string>
+    <string name="context_system">System prompt</string>
+    <string name="context_tools">Tools and subagents</string>
+    <string name="context_messages">Messages</string>
+    <string name="context_connectors">Connectors and MCP</string>
+    <string name="context_skills">Skills</string>
+    <string name="context_settings">Context management</string>
+    <string name="context_scope">Changes apply to this model on the next request. Summaries use model tokens and keep the full chat history.</string>
+    <string name="context_auto">Automatic compression</string>
+    <string name="context_ratio">Percentage</string>
+    <string name="context_count">Token count</string>
+    <string name="context_auto_limit">Compression threshold</string>
+    <string name="context_tokens_error">Enter a positive whole number</string>
+    <string name="context_ratio_error">Enter a whole number from 1 to 90</string>
+    <plurals name="context_trigger_percent">
+        <item quantity="one">Summarize older messages when estimated usage reaches %1$d%% (%2$,d token).</item>
+        <item quantity="other">Summarize older messages when estimated usage reaches %1$d%% (%2$,d tokens).</item>
+    </plurals>
+    <plurals name="context_trigger_tokens">
+        <item quantity="one">Summarize older messages when estimated usage reaches %1$,d token.</item>
+        <item quantity="other">Summarize older messages when estimated usage reaches %1$,d tokens.</item>
+    </plurals>
+    <string name="context_unknown_window">No context size is set. Use a token count to enable automatic compression.</string>
+    <string name="context_cap" formatted="false">The effective limit is capped at 90% of the context size.</string>
+    <string name="context_post_turn">Compress after a turn</string>
+    <string name="context_post_hint">Check usage again after a complete reply.</string>
+    <string name="context_post_limit">End-of-turn threshold</string>
+    <string name="context_post_error">Enter a whole number from 1 to 100</string>
+    <string name="context_post_budget" formatted="false">Based on usable capacity (95% of the window). Reaching the automatic threshold above also triggers compression.</string>
+    <string name="context_post_no_window">Without a context size, only a fixed token count can trigger compression after a reply.</string>
+    <string name="context_post_summary">Also check at %1$d%% of usable capacity after each reply.</string>
+    <string name="context_prompt">Summary instructions</string>
+    <string name="context_prompt_hint">Applies to manual and automatic summaries. Leave blank to use the built-in instructions.</string>
+    <string name="context_prompt_custom">Custom instructions</string>
+    <string name="context_prompt_default">For example, keep key decisions, constraints and unfinished tasks.</string>
+    <string name="context_reset_prompt">Restore default instructions</string>
+    <string name="context_saved">Context settings saved for this model</string>
+    <string name="context_save_failed">Could not save changes. Please try again.</string>
+    <string name="context_compact_now">Compress now</string>
+    <string name="context_manual_hint">Uses the current model and keeps the full chat history.</string>
+    <string name="context_unavailable">Select a model and wait for the conversation to be idle.</string>
+</resources>

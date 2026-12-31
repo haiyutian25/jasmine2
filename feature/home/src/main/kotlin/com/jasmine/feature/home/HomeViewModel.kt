@@ -83,6 +83,7 @@ internal class HomeViewModel @Inject constructor(
     private var currentConversationId: String? = null
     private val toolStartedAt = mutableMapOf<String, Long>()
     private val compactionStartedAt = mutableMapOf<Long, Long>()
+    private var pendingPins: ChatStreamEvent.PinRequest? = null
 
     /** 待安装的 APK 路径；界面取走并拉起安装器后置空。 */
     val pendingInstall = MutableStateFlow<String?>(null)
@@ -115,6 +116,13 @@ internal class HomeViewModel @Inject constructor(
             is HomeUiEvent.ChatInputChanged -> dispatch(HomeMutation.ChatInputChanged(event.text))
             HomeUiEvent.SendMessage -> sendMessage()
             HomeUiEvent.CancelGeneration -> cancelGeneration()
+            is HomeUiEvent.ResolvePins -> {
+                if (uiState.value.pinPrompt?.id != event.promptId) return
+                val request = pendingPins ?: return
+                pendingPins = null
+                dispatch(HomeMutation.PinPromptChanged(null))
+                request.respond(event.selected)
+            }
             HomeUiEvent.NewConversation -> newConversation()
             is HomeUiEvent.OpenConversation -> openConversation(event.id)
             is HomeUiEvent.DeleteConversation -> deleteConversation(event.id)
@@ -125,6 +133,7 @@ internal class HomeViewModel @Inject constructor(
                 dispatch(HomeMutation.ConfigSaved(event.config))
             }
             is HomeUiEvent.SaveModelProfile -> saveModelProfile(event.profile, event.previousId)
+            is HomeUiEvent.SaveCompactionSettings -> saveCompactionSettings(event)
             is HomeUiEvent.DeleteModelProfile -> deleteModelProfile(event.id)
             is HomeUiEvent.SelectModel -> selectModel(event.profile)
             is HomeUiEvent.SelectReasoningEffort -> selectReasoningEffort(event.effort)
@@ -172,7 +181,7 @@ internal class HomeViewModel @Inject constructor(
         if (conversationId in deletingConversations) return
         val state = uiState.value
         val config = state.config
-        if (config.baseUrl.isBlank() || config.model.isBlank() || config.apiKey.isBlank()) {
+        if (!config.isConfigured) {
             enqueueEffect(
                 key = "home.chat.configMissing",
                 effect = HomeUiEffect.ShowMessage(
@@ -203,6 +212,12 @@ internal class HomeViewModel @Inject constructor(
                         }
                         is ChatStreamEvent.ContextUsage -> {
                             dispatch(HomeMutation.ContextUsageUpdated(event.usage))
+                        }
+                        is ChatStreamEvent.PinRequest -> {
+                            finishReasoning(assistantId)
+                            pendingPins = event
+                            val prompt = PinPrompt(messageIds.getAndIncrement(), event.manual, event.choices)
+                            dispatch(HomeMutation.PinPromptChanged(prompt))
                         }
                         is ChatStreamEvent.Compaction -> {
                             finishReasoning(assistantId)
@@ -277,6 +292,7 @@ internal class HomeViewModel @Inject constructor(
 
     private fun finishTurn(assistantId: Long, failure: String? = null) {
         if (activeAssistantId != assistantId) return
+        pendingPins = null
         activeAssistantId = null
         finishReasoning(assistantId)
         dispatch(
@@ -299,6 +315,7 @@ internal class HomeViewModel @Inject constructor(
 
     private fun cancelGeneration(refresh: Boolean = true) {
         val assistantId = activeAssistantId ?: return
+        pendingPins = null
         activeAssistantId = null
         agentChatRepository.cancel()
         chatJob?.cancel()
@@ -424,6 +441,23 @@ internal class HomeViewModel @Inject constructor(
         dispatch(HomeMutation.ConfigLoaded(agentChatRepository.loadConfig()))
         normalizeActiveReasoningEffort()
         refreshContextAfterModelChange()
+    }
+
+    /** 只保存当前模型的摘要设置，不刷新会话用量或更改当前思考档位。 */
+    private fun saveCompactionSettings(event: HomeUiEvent.SaveCompactionSettings) {
+        val state = uiState.value
+        val saved = state.activeProfile?.id == event.modelId &&
+            agentChatRepository.saveCompactionSettings(event.modelId, event.settings)
+        if (saved) {
+            dispatch(HomeMutation.ModelProfilesLoaded(state.modelProfiles.map {
+                if (it.id == event.modelId) it.copy(compaction = event.settings) else it
+            }))
+        }
+        val message = if (saved) R.string.context_saved else R.string.context_save_failed
+        enqueueEffect(
+            key = "home.context.save",
+            effect = HomeUiEffect.ShowMessage(com.jasmine.core.ui.UiText.StringResource(message)),
+        )
     }
 
     /** 删除模型服务商；若删的是当前激活模型，Rust/仓库会选下一个或清空配置。 */
