@@ -176,7 +176,7 @@ impl TurnBase {
     }
 
     fn matches_prefix(&self, messages: &[Message]) -> bool {
-        // A reset can intentionally leave an empty model window over a nonempty transcript.
+        // 已压缩的会话按模型可见前缀做增量保存，不能直接覆盖完整聊天记录。
         if (!self.compacted && (self.count == 0 || messages.len() == self.count))
             || messages.len() < self.count
         {
@@ -398,6 +398,9 @@ impl ConversationStore {
     pub fn save_compaction(&self, turn: &Turn, replacement: &[Message]) -> Result<(), String> {
         let mut state = self.lock();
         turn.check(&state)?;
+        if replacement.is_empty() {
+            return Err("压缩后的上下文为空，已保留原始历史".to_string());
+        }
         let mut stored = read_conversation_file(&self.path_for(&turn.id))
             .filter(|c| c.id == turn.id)
             .ok_or_else(|| "压缩前的会话记录无法读取".to_string())?;
@@ -470,7 +473,7 @@ impl ConversationStore {
         let base = turn.check(&state)?;
         agent_protocol::message::repair_tool_history(&mut messages);
         if base.compacted {
-            // 调用者持有的是当前模型窗口。沿用增量提交路径，避免用摘要或空窗口覆盖完整记录。
+            // 调用者持有的是当前模型上下文。沿用增量提交路径，避免用摘要覆盖完整记录。
             self.save_snapshot_locked(&mut state, turn, &messages)?;
             let merged = read_conversation_file(&self.path_for(&turn.id))
                 .filter(|c| c.id == turn.id)
@@ -1051,15 +1054,16 @@ mod tests {
     }
 
     #[test]
-    fn empty_reset_survives_restart_and_never_replays_older_windows() {
+    fn empty_replacement_cannot_erase_a_summary_or_the_transcript() {
         let dir = temp_dir();
         let store = ConversationStore::new(dir.clone()).unwrap();
         let id = store.new_conversation_id();
         let mut transcript = vec![Message::user("第一条"), Message::assistant("上一轮")];
         store.save_messages(&id, transcript.clone()).unwrap();
         let (turn, _) = store.begin_turn(&id).unwrap();
+        let summary = Message::user("旧摘要");
         store
-            .save_compaction(&turn, &[Message::user("旧摘要")])
+            .save_compaction(&turn, std::slice::from_ref(&summary))
             .unwrap();
         store
             .append_turn_usage(
@@ -1074,18 +1078,18 @@ mod tests {
                 },
             )
             .unwrap();
-        store.save_compaction(&turn, &[]).unwrap();
-        store.save_turn_snapshot(&turn, &[]).unwrap();
+        assert!(store.save_compaction(&turn, &[]).is_err());
+        assert!(store.save_turn_snapshot(&turn, &[]).is_err());
         store.finish_turn(&turn).unwrap();
         drop(store);
 
         let store = ConversationStore::new(dir.clone()).unwrap();
         let (next, mut active) = store.begin_turn(&id).unwrap();
-        assert!(active.is_empty());
-        assert!(next.initial_budget.is_none());
+        assert_eq!(active, [summary]);
+        assert_eq!(next.initial_budget.unwrap().active_tokens, 111);
         assert_eq!(store.load_context_usage(&id).unwrap().len(), 1);
         assert_eq!(store.load(&id).unwrap().messages, transcript);
-        active.push(Message::user("换窗后的问题"));
+        active.push(Message::user("压缩后的问题"));
         store.save_turn_snapshot(&next, &active).unwrap();
         drop(store);
 
@@ -1094,7 +1098,7 @@ mod tests {
         assert_eq!(restored, active);
         active.push(Message::assistant("新回答"));
         store.save_turn_snapshot(&next, &active).unwrap();
-        transcript.extend_from_slice(&active);
+        transcript.extend_from_slice(&active[1..]);
         let saved = store.save_turn(&next, active.clone()).unwrap();
         assert_eq!(saved.messages, transcript);
         assert_eq!(saved.into_active_messages(), active);
@@ -1106,10 +1110,8 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.load(&id).unwrap().messages, transcript);
-        store.save_compaction(&next, &[]).unwrap();
-        let saved = store.save_turn(&next, vec![]).unwrap();
-        assert_eq!(saved.messages, transcript);
-        assert!(saved.into_active_messages().is_empty());
+        assert!(store.save_turn(&next, vec![]).is_err());
+        assert_eq!(store.load(&id).unwrap().into_active_messages(), active);
         let _ = fs::remove_dir_all(dir);
     }
 

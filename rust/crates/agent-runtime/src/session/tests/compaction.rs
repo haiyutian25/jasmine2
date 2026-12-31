@@ -82,42 +82,48 @@ fn rejected_upload_is_not_silently_resent_as_text() {
 }
 
 #[test]
-fn reset_uses_recorded_usage_only_and_preserves_the_whole_new_input() {
-    for (used, reset) in [(89_999, false), (90_000, true)] {
-        let mut cfg = settings();
-        cfg.compaction.token_budget = true;
-        cfg.initial_context_tokens = Some(used);
-        cfg.input_context = vec![Message::standalone_tool_output("plan", "new plan")];
-        let p = ScriptedProvider::new(vec![ChatResponse {
+fn auto_summary_keeps_pins_and_protects_the_whole_new_input() {
+    let mut cfg = settings();
+    cfg.initial_context_tokens = Some(90_000);
+    cfg.input_context = vec![Message::standalone_tool_output("plan", "new plan")];
+    let p = ScriptedProvider::new(vec![
+        ChatResponse {
+            content: "notes".into(),
+            ..final_answer()
+        },
+        ChatResponse {
             usage: Some(TokenUsage {
                 prompt_tokens: 80_000,
                 ..Default::default()
             }),
             ..final_answer()
-        }]);
-        let mut pin = Message::user("pin");
-        pin.context = agent_protocol::ContextMetadata::pinned();
-        let history = [
-            pin.clone(),
-            Message::user("old"),
-            Message::assistant("reply"),
-        ];
-        let result = turn(&cfg, &p, &history, "next");
-        let requests = p.requests();
-        assert_eq!(requests.len(), 1);
-        let submitted = &requests[0].messages;
-        assert_eq!(submitted[1], pin);
-        assert_eq!(submitted.iter().any(|m| m.content == "old"), !reset);
-        assert_eq!(submitted[submitted.len() - 2], cfg.input_context[0]);
-        assert_eq!(submitted.last().unwrap().content, "next");
-        assert_eq!(result.latest_usage.unwrap().prompt_tokens, 80_000);
-    }
+        },
+    ]);
+    let mut pin = Message::user("pin");
+    pin.context = agent_protocol::ContextMetadata::pinned();
+    let history = [
+        pin.clone(),
+        Message::user("old"),
+        Message::assistant("reply"),
+    ];
+    let result = turn(&cfg, &p, &history, "next");
+    let requests = p.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(&requests[0].messages[1..4], &history);
+    assert_eq!(requests[0].messages[4].content, SUMMARIZATION_PROMPT);
+    let submitted = &requests[1].messages;
+    assert_eq!(submitted.len(), 6);
+    assert_eq!(submitted[1], pin);
+    assert_eq!(submitted[2].content, "old");
+    assert_eq!(submitted[3].content, format_summary_text("notes"));
+    assert_eq!(submitted[4], cfg.input_context[0]);
+    assert_eq!(submitted[5].content, "next");
+    assert_eq!(result.latest_usage.unwrap().prompt_tokens, 80_000);
 }
 
 #[test]
-fn protected_host_update_replaces_stale_context_on_reset() {
+fn protected_host_update_replaces_stale_context_after_summary() {
     let mut cfg = settings();
-    cfg.compaction.token_budget = true;
     cfg.initial_context_tokens = Some(90_000);
     let mut previous = Message::system("previous directory");
     previous.context.kind = ContextKind::Initial;
@@ -125,13 +131,22 @@ fn protected_host_update_replaces_stale_context_on_reset() {
     let mut current = previous.clone();
     current.content = "current directory".into();
     cfg.input_context = vec![current.clone()];
-    let p = ScriptedProvider::new(vec![final_answer()]);
+    let p = ScriptedProvider::new(vec![
+        ChatResponse {
+            content: "notes".into(),
+            ..final_answer()
+        },
+        final_answer(),
+    ]);
     turn(&cfg, &p, &[previous, Message::user("old")], "query");
     let requests = p.requests();
-    let submitted = &requests[0].messages;
-    assert_eq!(submitted.len(), 3);
-    assert_eq!(submitted[1], current);
-    assert_eq!(submitted[2].content, "query");
+    assert_eq!(requests.len(), 2);
+    let submitted = &requests[1].messages;
+    assert_eq!(submitted.len(), 5);
+    assert_eq!(submitted[1].content, "old");
+    assert_eq!(submitted[2].content, format_summary_text("notes"));
+    assert_eq!(submitted[3], current);
+    assert_eq!(submitted[4].content, "query");
 }
 
 #[test]
@@ -143,6 +158,73 @@ fn command_with_structured_input_is_a_regular_user_message() {
     assert_eq!(p.requests().len(), 1);
     assert_eq!(result.messages[1].content, "/compact");
     assert!(result.messages[1].context.is_pinned());
+}
+
+#[test]
+fn summary_retry_never_sends_an_empty_history() {
+    let mut call = Message::assistant("");
+    call.tool_calls = tool_call("last", "{}").tool_calls;
+    let history = vec![call, Message::tool_result("last", "output")];
+    let provider = ScriptedProvider::with_outcomes(vec![
+        Err(ModelError::ContextWindowExceeded("too large".into())),
+        Ok(final_answer()),
+    ]);
+    let sink = Snapshots::default();
+    let listener = RecordingListener::new();
+    let result = run_session_with_history_persisting(
+        &artifact(vec![], vec![], Some(model_decl())),
+        &ToolRegistry::new(),
+        &provider,
+        &settings(),
+        history.clone(),
+        "/compact",
+        &listener,
+        None,
+        &CancelToken::new(),
+        &sink,
+    );
+    assert_eq!(result.result.unwrap_err().code, "E_MODEL_CONTEXT_LIMIT");
+    assert_eq!(&result.messages[1..], &history);
+    assert_eq!(provider.requests().len(), 1);
+    assert!(sink.0.lock().unwrap().is_empty());
+    let events = listener.compactions.lock().unwrap();
+    assert_eq!(events.last().unwrap().phase, CompactionPhase::Failed);
+}
+
+#[test]
+fn failed_summary_commit_stops_before_answering() {
+    struct FailingStore;
+    impl HistorySink for FailingStore {
+        fn on_messages(&self, _: &[Message]) {}
+        fn commit_context(&self, _: &[Message]) -> Result<(), RuntimeError> {
+            Err(RuntimeError::new("E_CONVERSATION_SAVE", "write failed"))
+        }
+    }
+    let mut cfg = settings();
+    cfg.initial_context_tokens = Some(90_000);
+    let history = vec![Message::user("original"), Message::assistant("answer")];
+    let provider = ScriptedProvider::new(vec![final_answer()]);
+    let listener = RecordingListener::new();
+    let result = run_session_with_history_persisting(
+        &artifact(vec![], vec![], Some(model_decl())),
+        &ToolRegistry::new(),
+        &provider,
+        &cfg,
+        history.clone(),
+        "next",
+        &listener,
+        None,
+        &CancelToken::new(),
+        &FailingStore,
+    );
+    assert_eq!(result.result.unwrap_err().code, "E_CONVERSATION_SAVE");
+    assert_eq!(&result.messages[1..3], &history);
+    assert_eq!(result.messages[3].content, "next");
+    assert_eq!(provider.requests().len(), 1);
+    let events = listener.compactions.lock().unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.phase, CompactionPhase::Failed);
+    assert!(last.summary.is_none() && last.after_tokens.is_none());
 }
 
 #[test]

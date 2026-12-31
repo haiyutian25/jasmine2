@@ -7,7 +7,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -70,21 +69,11 @@ private fun JsonObjectBuilder.putSource(kind: String, source: ChatMedia.Source) 
 }
 
 internal fun ChatCompactionSettings.toSettingsJson(): JsonObject = buildJsonObject {
-    put("tokenBudget", tokenBudget)
-    put("retainClientDeveloperMessages", retainClientDeveloperMessages)
-    put("retainClientToolOutputs", retainClientToolOutputs)
     put("postTurnCompactThresholdPercent", postTurnCompactThresholdPercent)
 }
 
 internal fun JsonObject.toCompactionSettings(): ChatCompactionSettings {
-    fun field(name: String) = get(name) as? JsonPrimitive
-    val defaults = ChatCompactionSettings()
-    return ChatCompactionSettings(
-        tokenBudget = field("tokenBudget")?.booleanOrNull ?: defaults.tokenBudget,
-        retainClientDeveloperMessages = field("retainClientDeveloperMessages")?.booleanOrNull
-            ?: defaults.retainClientDeveloperMessages,
-        retainClientToolOutputs = field("retainClientToolOutputs")?.booleanOrNull ?: defaults.retainClientToolOutputs,
-        postTurnCompactThresholdPercent = field("postTurnCompactThresholdPercent")?.intOrNull
-            ?: defaults.postTurnCompactThresholdPercent,
-    )
+    val threshold = (get("postTurnCompactThresholdPercent") as? JsonPrimitive)?.intOrNull
+        ?: return ChatCompactionSettings()
+    return ChatCompactionSettings(postTurnCompactThresholdPercent = threshold)
 }

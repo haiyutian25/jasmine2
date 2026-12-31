@@ -1,6 +1,5 @@
-//! Foreground compaction via a normal model request or a local window reset.
+//! 摘要使用本轮的普通模型接口，生成成功并保存后才替换上下文。
 use super::*;
-use crate::compact::reset_window_history_with_policy;
 use crate::context_budget::approximate_tokens;
 
 impl Session<'_> {
@@ -42,10 +41,9 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// The pending prompt contributes only typed UTF-8 text. A window reset
-    /// never reserves room for it, since that would erase history prematurely.
-    fn pending_tokens(&self, messages: &[Message], end: usize, accum: &TurnAccum) -> i64 {
-        if self.config.compaction.token_budget || end <= 1 || end == messages.len() {
+    /// 仅估算待发送的 UTF-8 文字。新输入不进入本次摘要请求。
+    fn pending_tokens(messages: &[Message], end: usize, accum: &TurnAccum) -> i64 {
+        if end == messages.len() {
             return 0;
         }
         let unsampled = &messages[accum.reported_message_count.clamp(1, end)..end];
@@ -73,16 +71,14 @@ impl Session<'_> {
         post_turn: bool,
     ) -> Result<bool, Failure> {
         let end = messages.len() - pending;
-        if end <= 1 || (post_turn && self.config.compaction.token_budget) {
+        if end <= 1 {
             return Ok(false);
         }
         let status = self.budget_status(accum, &messages[..end], tools);
-        let input = self.pending_tokens(messages, end, accum);
-        let before_input = input > 0 && status.input_reaches_limit(input, false);
         let due = if post_turn {
             status.turn_end_compaction_threshold_reached
         } else {
-            status.token_limit_reached || before_input
+            status.input_reaches_limit(Self::pending_tokens(messages, end, accum))
         };
         if due {
             let reason = if post_turn {
@@ -125,20 +121,12 @@ impl Session<'_> {
         };
         sink.emit(CompactionPhase::Started);
         let result = (|| {
-            let history = &messages[1..end];
-            let mut summary = None;
-            let mut replacement = if self.config.compaction.token_budget {
-                reset_window_history_with_policy(history, self.config.retention())
-            } else {
-                let (text, dropped) = self.generate_summary(&messages[..end], accum, &mut sink)?;
-                let compacted = build_compacted_history_after_retry(
-                    history,
-                    &format_summary_text(&text),
-                    dropped,
-                );
-                summary = Some(text);
-                compacted
-            };
+            let (summary, dropped) = self.generate_summary(&messages[..end], accum, &mut sink)?;
+            let mut replacement = build_compacted_history_after_retry(
+                &messages[1..end],
+                &format_summary_text(&summary),
+                dropped,
+            );
             // A new host value supersedes an older one even when this turn's
             // input was protected from the summary. Leave the suffix intact.
             let updates: std::collections::HashSet<_> = messages[end..]
@@ -156,10 +144,8 @@ impl Session<'_> {
             replacement.extend_from_slice(&messages[end..]);
             self.commit_projection(&replacement, accum)?;
             *messages = replacement;
-            if let Some(text) = summary {
-                sink.event.summary_chars = text.chars().count();
-                sink.event.summary = Some(text);
-            }
+            sink.event.summary_chars = summary.chars().count();
+            sink.event.summary = Some(summary);
             sink.event.after_tokens = Some(accum.active_context_tokens(messages, tools));
             sink.event.after_messages = Some(messages.len() - 1);
             Ok(())

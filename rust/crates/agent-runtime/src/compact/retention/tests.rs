@@ -26,17 +26,17 @@ fn repeated_compaction_keeps_only_current_context_and_latest_summary() {
     let pin = pinned(Message::user("pin"));
     let first = build_compacted_history(
         &[
-            prefix.clone(),
+            prefix,
             typed(Message::system("old"), ContextKind::Initial, "cwd"),
             typed(Message::system("previous"), ContextKind::Additional, "cwd"),
-            pin.clone(),
+            pin,
             Message::user("first"),
             Message::assistant("answer"),
         ],
         &format_summary_text("first handoff"),
     );
     let mut updated = first;
-    updated.extend([initial.clone(), current.clone(), Message::user("second")]);
+    updated.extend([initial, current, Message::user("second")]);
     let handoff = format_summary_text("replacement");
     let local = build_compacted_history(&updated, &handoff);
     assert_eq!(
@@ -45,9 +45,6 @@ fn repeated_compaction_keeps_only_current_context_and_latest_summary() {
             "prefix", "pin", "first", "current", "initial", "second", &handoff
         ]
     );
-    let reset = reset_window_history(&local);
-    assert_eq!(reset, [prefix, initial, pin, current]);
-    assert_eq!(reset_window_history(&reset), reset);
 }
 
 #[test]
@@ -76,7 +73,7 @@ fn explicit_pins_are_free_and_occurrences_keep_their_order() {
 }
 
 #[test]
-fn reset_respects_client_defaults_overrides_and_legacy_budget() {
+fn summary_preserves_pinned_client_entries_only() {
     let mut developer = typed(
         Message::system("developer"),
         ContextKind::Developer,
@@ -99,18 +96,6 @@ fn reset_respects_client_defaults_overrides_and_legacy_budget() {
         pinned(Message::user("pin")),
     ];
     assert_eq!(
-        contents(&reset_window_history(&history)),
-        ["legacy", "client output", "pin"]
-    );
-    let policy = RetentionPolicy {
-        retain_client_tool_outputs: false,
-        retain_client_developer_messages: true,
-    };
-    assert_eq!(
-        contents(&reset_window_history_with_policy(&history, policy)),
-        ["legacy", "developer", "pin"]
-    );
-    assert_eq!(
         contents(&build_compacted_history(&history, "next")),
         ["legacy", "pin", "next"]
     );
@@ -119,14 +104,19 @@ fn reset_respects_client_defaults_overrides_and_legacy_budget() {
 
 #[test]
 fn oversized_named_output_blocks_backfill_but_not_an_earlier_pin() {
+    let mut older = Message::standalone_tool_output("older", "old");
+    older.context.retain_across_windows = Some(true);
+    let mut large =
+        Message::standalone_tool_output("plan", "x".repeat(RETAINED_MESSAGE_TOKEN_BUDGET * 4 + 1));
+    large.context.retain_across_windows = Some(true);
     let history = [
         pinned(Message::user("pin")),
-        Message::standalone_tool_output("older", "old"),
-        Message::standalone_tool_output("plan", "x".repeat(RETAINED_MESSAGE_TOKEN_BUDGET * 4 + 1)),
+        older,
+        large,
         Message::user("new"),
     ];
-    let retained = reset_window_history(&history);
-    assert_eq!(contents(&retained), ["pin"]);
+    let retained = build_compacted_history(&history, "notes");
+    assert_eq!(contents(&retained), ["pin", "new", "notes"]);
 }
 
 #[test]
@@ -146,8 +136,11 @@ fn generated_resize_notices_follow_only_their_source() {
         pinned(Message::user("second")),
         generated.clone(),
     ];
-    let result = reset_window_history(&history);
-    assert_eq!(contents(&result), ["first", "second", &generated.content]);
+    let result = build_compacted_history(&history, "notes");
+    assert_eq!(
+        contents(&result),
+        ["first", "second", &generated.content, "notes"]
+    );
     assert!(!result[2].context.client_authored);
 }
 
@@ -179,7 +172,9 @@ fn pinned_tool_exchanges_require_paired_ids_from_the_same_group() {
         pinned(Message::tool_result("same", "wrong")),
     ];
     history.extend_from_slice(&valid);
-    assert_eq!(reset_window_history(&history), valid);
+    let result = build_compacted_history(&history, "notes");
+    assert_eq!(&result[..valid.len()], &valid);
+    assert_eq!(result[valid.len()].content, "notes");
 }
 
 #[test]
@@ -253,10 +248,6 @@ fn latest_active_context_is_restored_at_original_position_and_prefix_goes_first(
     assert_eq!(
         contents(&build_compacted_history(&history, "summary")),
         ["prefix", "first", "current", "initial", "second", "summary"]
-    );
-    assert_eq!(
-        contents(&reset_window_history(&history)),
-        ["prefix", "initial", "current"]
     );
 }
 

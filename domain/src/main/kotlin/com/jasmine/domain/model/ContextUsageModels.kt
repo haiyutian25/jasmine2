@@ -36,11 +36,8 @@ enum class ChatCompactionReason { BUDGET, CONTEXT_LIMIT, POST_TURN, MANUAL }
 fun String.isCompactCommand(input: ChatContextInput = ChatContextInput()): Boolean =
     trim() == "/compact" && input.isEmpty
 
-/** 上下文摘要、换窗及消息保留设置。 */
+/** 回合结束时的摘要阈值，0 表示关闭。 */
 data class ChatCompactionSettings(
-    val tokenBudget: Boolean = false,
-    val retainClientDeveloperMessages: Boolean = false,
-    val retainClientToolOutputs: Boolean = true,
     val postTurnCompactThresholdPercent: Int = 0,
 )
 

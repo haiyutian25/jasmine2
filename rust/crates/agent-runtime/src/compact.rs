@@ -1,9 +1,8 @@
-//! 上下文压缩事件，以及生成模型摘要或按预算换窗后的本地历史重建。
+//! 上下文压缩事件，以及生成模型摘要后的本地历史重建。
 
 mod retention;
 pub use retention::{
-    RETAINED_MESSAGE_TOKEN_BUDGET, RetentionPolicy, build_compacted_history,
-    build_compacted_history_after_retry, reset_window_history, reset_window_history_with_policy,
+    RETAINED_MESSAGE_TOKEN_BUDGET, build_compacted_history, build_compacted_history_after_retry,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +54,12 @@ pub fn is_summary_message(message: &str) -> bool {
     message
         .strip_prefix(SUMMARY_PREFIX)
         .is_some_and(|rest| rest.starts_with('\n'))
+}
+
+/// 模型可能只复述交接前缀，没有提供摘要正文。
+pub(crate) fn has_summary_body(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text != SUMMARY_PREFIX
 }
 
 /// codex 的摘要正文格式：`{SUMMARY_PREFIX}\n{summary_suffix}`。
@@ -124,8 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_summary_uses_placeholder() {
-        let compacted = build_compacted_history(&[user("hi")], "");
-        assert_eq!(compacted.last().unwrap().content, "(no summary available)");
+    fn empty_summary_keeps_the_previous_context_intact() {
+        let history = [
+            user(&format_summary_text("older")),
+            user("hi"),
+            assistant("answer"),
+        ];
+        for summary in ["", "  ", SUMMARY_PREFIX, &format_summary_text("  ")] {
+            assert_eq!(build_compacted_history(&history, summary), history);
+        }
     }
 }

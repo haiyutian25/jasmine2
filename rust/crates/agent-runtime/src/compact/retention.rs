@@ -1,5 +1,5 @@
 //! 用源位置选取，避免文本、调用 ID 相同的两条消息互相覆盖。
-//! 本地压缩分别计算固定项和用户原文；换窗仅保留上下文及指定项。
+//! 生成摘要后，固定项和用户原文分别计算保留预算。
 
 use super::{COMPACT_USER_MESSAGE_MAX_TOKENS, is_summary_message};
 use crate::compact_media::{media_tokens, requires_media_boundary, text_content};
@@ -18,37 +18,6 @@ pub const RETAINED_MESSAGE_TOKEN_BUDGET: usize = 64_000;
 const MAX_RETAINED_AGENT_MESSAGE_TOKENS: usize = 10_000;
 
 type Selected = BTreeMap<usize, Message>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RetentionPolicy {
-    pub retain_client_developer_messages: bool,
-    pub retain_client_tool_outputs: bool,
-}
-
-impl Default for RetentionPolicy {
-    fn default() -> Self {
-        Self {
-            retain_client_developer_messages: false,
-            retain_client_tool_outputs: true,
-        }
-    }
-}
-
-impl RetentionPolicy {
-    fn retain_client(self, message: &Message) -> bool {
-        let meta = &message.context;
-        meta.retain_across_windows.unwrap_or_else(|| {
-            meta.client_authored
-                && match meta.kind {
-                    ContextKind::Developer => self.retain_client_developer_messages,
-                    ContextKind::ToolOutput => {
-                        self.retain_client_tool_outputs && message.is_standalone_tool_output()
-                    }
-                    _ => false,
-                }
-        })
-    }
-}
 
 fn item_tokens(message: &Message) -> usize {
     usize::try_from(estimate_message_tokens(message)).unwrap_or(usize::MAX)
@@ -101,6 +70,9 @@ pub fn build_compacted_history_after_retry(
     summary_text: &str,
     dropped: usize,
 ) -> Vec<Message> {
+    if !super::has_summary_body(summary_text) {
+        return messages.to_vec();
+    }
     let mut selected = select(messages, RETAINED_MESSAGE_TOKEN_BUDGET, |m| {
         m.context.is_pinned()
     });
@@ -148,27 +120,7 @@ pub fn build_compacted_history_after_retry(
             .map(|(i, m)| (positions[i], m))
             .collect();
     }
-    let summary = Message::user(if summary_text.is_empty() {
-        "(no summary available)"
-    } else {
-        summary_text
-    });
-    assemble(messages, selected, Some(summary), pending)
-}
-
-/// 重置只重建初始上下文及客户端保留项，不携带旧摘要和普通会话。
-pub fn reset_window_history(messages: &[Message]) -> Vec<Message> {
-    reset_window_history_with_policy(messages, RetentionPolicy::default())
-}
-
-pub fn reset_window_history_with_policy(
-    messages: &[Message],
-    policy: RetentionPolicy,
-) -> Vec<Message> {
-    let selected = select(messages, RETAINED_MESSAGE_TOKEN_BUDGET, |m| {
-        policy.retain_client(m)
-    });
-    assemble(messages, selected, None, None)
+    assemble(messages, selected, Message::user(summary_text), pending)
 }
 
 fn attached_notice(messages: &[Message], i: usize) -> Option<&Message> {
@@ -282,11 +234,11 @@ fn select(
 }
 
 /// 活跃输入按出现位置恢复原始内容。前缀永远置顶，初始上下文在最近真实输入之前，
-/// 缺少真实输入时紧邻摘要之前；无摘要的换窗则先装载全部初始上下文。
+/// 缺少真实输入时紧邻摘要之前。
 fn assemble(
     messages: &[Message],
     mut selected: Selected,
-    summary: Option<Message>,
+    summary: Message,
     pending: Option<usize>,
 ) -> Vec<Message> {
     let mut prefix = Vec::new();
@@ -310,18 +262,14 @@ fn assemble(
     initial.reverse();
     let summary_position = pending.map_or(selected.len(), |first| selected.range(..first).count());
     let mut retained: Vec<_> = selected.into_values().collect();
-    if let Some(summary) = summary {
-        let at = retained
-            .iter()
-            .rposition(is_input)
-            .map_or(summary_position, |index| {
-                index + usize::from(index >= summary_position)
-            });
-        retained.insert(summary_position, summary);
-        retained.splice(at..at, initial);
-    } else {
-        prefix.extend(initial);
-    }
+    let at = retained
+        .iter()
+        .rposition(is_input)
+        .map_or(summary_position, |index| {
+            index + usize::from(index >= summary_position)
+        });
+    retained.insert(summary_position, summary);
+    retained.splice(at..at, initial);
     prefix.extend(retained);
     // 多调用助手消息和连续结果一起提交；没有相邻调用的结果不能变成下一组同 ID 的结果。
     agent_protocol::message::repair_tool_history(&mut prefix);

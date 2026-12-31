@@ -1023,17 +1023,17 @@ impl AgentRuntime {
                 runtime_config.api_key = api_key.to_string();
             }
             runtime_config.model = config.id.clone();
-            runtime_config.compaction = config.compaction.clone().unwrap_or_default();
+            if let Some(settings) = &config.compaction {
+                runtime_config
+                    .context_budget
+                    .post_turn_compact_threshold_percent =
+                    settings.post_turn_compact_threshold_percent;
+            }
             runtime_config.model_config = Some(config.clone());
         } else {
             runtime_config.model = model_id;
         }
         input.apply(&mut runtime_config)?;
-        runtime_config
-            .context_budget
-            .post_turn_compact_threshold_percent = runtime_config
-            .compaction
-            .post_turn_compact_threshold_percent;
         check_session_ready(&self.artifact, &runtime_config).map_err(|error| {
             AgentFfiError::Session {
                 code: error.code,
@@ -2476,16 +2476,25 @@ mod tests {
 
         let storage = temp_storage("compact-restart");
         let mut id = None;
-        for (question, answer) in [
-            ("旧问题", "旧回答"),
-            ("新问题", "新回答"),
-            ("继续", "继续回答"),
+        for (question, answer, model) in [
+            ("旧问题", "旧回答", "wide"),
+            ("新问题", "新回答", "demo"),
+            ("继续", "继续回答", "demo"),
         ] {
             let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
             if id.is_none() {
-                runtime.save_local_custom_model(
-                    serde_json::json!({"id":"demo", "maxInputTokens":1000, "supportsToolCall":true}).to_string(), None, None,
-                ).unwrap();
+                for (id, size) in [("wide", 100_000), ("demo", 1_000)] {
+                    runtime
+                        .save_local_custom_model(
+                            serde_json::json!({
+                                "id": id, "maxInputTokens": size, "supportsToolCall": true
+                            })
+                            .to_string(),
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                }
             }
             let (sender, receiver) = std::sync::mpsc::channel();
             let request = SessionRequest {
@@ -2495,7 +2504,7 @@ mod tests {
                 api: None,
                 base_url: format!("http://127.0.0.1:{port}"),
                 api_key: "test".into(),
-                model: "demo".into(),
+                model: model.into(),
                 reasoning_effort: None,
             };
             let handle = runtime
@@ -2545,6 +2554,9 @@ mod tests {
             }
         }
         let requests = server.join().unwrap();
+        // 即使新模型的窗口较小，摘要与后续回答也都使用当前模型。
+        assert_eq!(requests[0]["model"], "wide");
+        assert!(requests[1..].iter().all(|r| r["model"] == "demo"));
         let summary = &requests[1];
         assert!(summary.get("tools").is_none());
         assert_eq!(

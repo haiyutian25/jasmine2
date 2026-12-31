@@ -1,5 +1,5 @@
 use super::*;
-use agent_protocol::{ContextKind, ContextMetadata, MediaPart, Message};
+use agent_protocol::{ContextKind, MediaPart, Message};
 use serde_json::json;
 use std::net::TcpListener;
 use std::time::Duration;
@@ -86,7 +86,7 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
     let saved = runtime
         .save_local_custom_model(
             json!({"id":"demo","maxInputTokens":100_000,
-            "compaction":{"obsoleteOption":true,"tokenBudget":false}})
+            "compaction":{"tokenBudget":true,"postTurnCompactThresholdPercent":80}})
             .to_string(),
             None,
             None,
@@ -95,12 +95,7 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
     let models: serde_json::Value = serde_json::from_str(&saved.models_json).unwrap();
     assert_eq!(
         models[0]["compaction"],
-        json!({
-            "tokenBudget": false,
-            "retainClientDeveloperMessages": false,
-            "retainClientToolOutputs": true,
-            "postTurnCompactThresholdPercent": 0
-        })
+        json!({"postTurnCompactThresholdPercent": 80})
     );
     let mut request = request_for(&id, port, "/compact");
     request.api = api.map(str::to_owned);
@@ -114,6 +109,7 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
         match receiver.recv_timeout(Duration::from_secs(10)).unwrap() {
             SessionEvent::Finished => break,
             SessionEvent::Compaction(e) if e.phase == FfiCompactionPhase::Completed => {
+                assert_eq!(e.reason, FfiCompactionReason::Manual);
                 summary = e.summary;
             }
             SessionEvent::TurnMetrics(metrics) => calls = Some(metrics.model_calls),
@@ -139,76 +135,6 @@ fn manual_summary_request(api: Option<&str>, path: &str, reply: &'static str) ->
     drop(runtime);
     let _ = std::fs::remove_dir_all(storage);
     body
-}
-
-#[test]
-fn manual_budget_reset_survives_runtime_restart_and_keeps_the_visible_chat() {
-    for pinned in [false, true] {
-        let storage = temp_storage("manual-reset");
-        let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
-        let id = runtime.new_conversation_id();
-        let mut first = Message::user("first");
-        if pinned {
-            first.context = ContextMetadata::pinned();
-        }
-        let transcript = vec![first.clone(), Message::assistant("answer")];
-        runtime
-            .store
-            .save_messages(&id, transcript.clone())
-            .unwrap();
-        runtime
-            .save_local_custom_model(
-                serde_json::json!({
-                    "id": "demo", "maxInputTokens": 1000,
-                    "compaction": {"tokenBudget":true}
-                })
-                .to_string(),
-                None,
-                None,
-            )
-            .unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let request = request_for(&id, listener.local_addr().unwrap().port(), "ignored");
-        let _handle = runtime
-            .compact_conversation(request, Arc::new(ChannelListener { sender }))
-            .unwrap();
-        let mut phases = Vec::new();
-        let mut calls = None;
-        loop {
-            match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
-                SessionEvent::Finished => break,
-                SessionEvent::Compaction(event) => {
-                    assert_eq!(event.reason, FfiCompactionReason::Manual);
-                    assert!(event.summary.is_none());
-                    phases.push(event.phase);
-                }
-                SessionEvent::TurnMetrics(metrics) => calls = Some(metrics.model_calls),
-                SessionEvent::Error(code, _) => panic!("reset failed: {code}"),
-                _ => panic!("unexpected provider activity during reset"),
-            }
-        }
-        assert_eq!(calls, Some(0));
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        assert_eq!(
-            phases,
-            [FfiCompactionPhase::Started, FfiCompactionPhase::Completed]
-        );
-        drop(runtime);
-        let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
-        let stored = runtime.store.load(&id).unwrap();
-        assert_eq!(stored.messages, transcript);
-        let expected: Vec<_> = pinned.then_some(first).into_iter().collect();
-        assert_eq!(stored.into_active_messages(), expected);
-        assert!(runtime.get_persisted_context_usage(id.clone()).is_none());
-        assert_eq!(runtime.get_conversation(id).unwrap().messages.len(), 2);
-        drop(runtime);
-        let _ = std::fs::remove_dir_all(storage);
-    }
 }
 
 #[test]

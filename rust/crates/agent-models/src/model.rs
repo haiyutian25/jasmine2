@@ -32,24 +32,10 @@ pub struct ModelContextWindow {
 }
 
 /// Ignore obsolete options when loading a previously saved model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CompactionSettings {
-    pub token_budget: bool,
-    pub retain_client_developer_messages: bool,
-    pub retain_client_tool_outputs: bool,
     pub post_turn_compact_threshold_percent: u8,
-}
-
-impl Default for CompactionSettings {
-    fn default() -> Self {
-        Self {
-            token_budget: false,
-            retain_client_developer_messages: false,
-            retain_client_tool_outputs: true,
-            post_turn_compact_threshold_percent: 0,
-        }
-    }
 }
 
 impl CompactionSettings {

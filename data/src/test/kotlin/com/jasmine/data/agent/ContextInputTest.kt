@@ -58,18 +58,19 @@ class ContextInputTest {
 
     @Test
     fun modelSettingsRoundTripAndMissingFieldsKeepRuntimeDefaults() {
-        val settings = ChatCompactionSettings(
-            tokenBudget = true,
-            retainClientDeveloperMessages = true,
-            retainClientToolOutputs = false,
-            postTurnCompactThresholdPercent = 85,
-        )
+        val settings = ChatCompactionSettings(postTurnCompactThresholdPercent = 85)
         val encoded = settings.toSettingsJson()
-        assertEquals(
-            setOf("tokenBudget", "retainClientDeveloperMessages", "retainClientToolOutputs", "postTurnCompactThresholdPercent"),
-            encoded.keys,
-        )
+        assertEquals(setOf("postTurnCompactThresholdPercent"), encoded.keys)
         assertEquals(settings, encoded.toCompactionSettings())
         assertEquals(ChatCompactionSettings(), JsonObject(emptyMap()).toCompactionSettings())
+        val old = Json.parseToJsonElement(
+            """{
+                "tokenBudget": true,
+                "retainClientDeveloperMessages": true,
+                "retainClientToolOutputs": false,
+                "postTurnCompactThresholdPercent": 85
+            }""",
+        )
+        assertEquals(encoded, old.jsonObject.toCompactionSettings().toSettingsJson())
     }
 }

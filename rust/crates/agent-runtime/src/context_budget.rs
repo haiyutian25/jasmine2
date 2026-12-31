@@ -81,21 +81,10 @@ pub struct ContextWindowTokenStatus {
 
 impl ContextWindowTokenStatus {
     /// 追加 `tokens` 后是否达到上限（codex `input_reaches_limit`）。
-    pub fn input_reaches_limit(&self, tokens: i64, already_compacted: bool) -> bool {
+    pub fn input_reaches_limit(&self, tokens: i64) -> bool {
         let tokens = tokens.max(0);
-        let full_window_reached = self
-            .full_context_window_limit
-            .is_some_and(|limit| self.active_context_tokens.saturating_add(tokens) >= limit);
-        // A second summary cannot make the pending text itself smaller.
-        let skip_scope = already_compacted
-            && self
-                .auto_compact_scope_limit
-                .is_some_and(|limit| tokens >= limit);
-        full_window_reached
-            || (!skip_scope
-                && self.auto_compact_scope_limit.is_some_and(|limit| {
-                    self.auto_compact_scope_tokens.saturating_add(tokens) >= limit
-                }))
+        self.base_window_tokens_remaining
+            .is_some_and(|remaining| tokens >= remaining)
     }
 }
 
@@ -240,8 +229,8 @@ mod tests {
         assert_eq!(status.auto_compact_scope_limit, Some(90_000));
         assert_eq!(status.base_window_tokens_remaining, Some(60_000));
         assert!(!status.token_limit_reached);
-        assert!(status.input_reaches_limit(60_000, false));
-        assert!(!status.input_reaches_limit(59_999, false));
+        assert!(status.input_reaches_limit(60_000));
+        assert!(!status.input_reaches_limit(59_999));
 
         let reached = context_window_token_status(Some(100_000), None, 90_000);
         assert!(reached.token_limit_reached);
@@ -259,10 +248,10 @@ mod tests {
     }
 
     #[test]
-    fn already_compacted_skips_scope_when_pending_exceeds_limit() {
-        let status = context_window_token_status(Some(100_000), None, 1_000);
-        assert!(!status.input_reaches_limit(93_000, true));
-        assert!(status.input_reaches_limit(100_000, true));
+    fn recorded_usage_alone_can_reach_the_limit() {
+        assert!(!context_window_token_status(Some(100_000), None, 89_999).input_reaches_limit(0));
+        assert!(context_window_token_status(Some(100_000), None, 90_000).input_reaches_limit(0));
+        assert!(!context_window_token_status(None, None, 90_000).input_reaches_limit(i64::MAX));
     }
 
     #[test]
@@ -277,7 +266,7 @@ mod tests {
         assert_eq!(status.base_window_tokens_remaining, Some(15_000));
         assert!(!status.token_limit_reached);
         assert!(status.turn_end_compaction_threshold_reached);
-        assert!(status.input_reaches_limit(15_000, false));
+        assert!(status.input_reaches_limit(15_000));
         let full = policy.status(Some(100_000), Some(99_000), 95_000, Some(90_000));
         assert_eq!(full.auto_compact_scope_limit, Some(99_000));
         assert!(full.full_context_window_limit_reached && full.token_limit_reached);

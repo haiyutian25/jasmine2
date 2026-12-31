@@ -3,7 +3,7 @@
 mod compaction;
 
 use crate::compact::{
-    CompactionEvent, CompactionPhase, CompactionReason, RetentionPolicy, SUMMARIZATION_PROMPT,
+    CompactionEvent, CompactionPhase, CompactionReason, SUMMARIZATION_PROMPT,
     build_compacted_history_after_retry, format_summary_text,
 };
 use crate::compact_media;
@@ -209,7 +209,6 @@ pub struct RuntimeConfig {
     pub context_budget: ContextBudgetPolicy,
     /// 压缩提示词覆盖；为空时使用 codex 的 `SUMMARIZATION_PROMPT`。
     pub compact_prompt: Option<String>,
-    pub compaction: agent_models::CompactionSettings,
     /// Structured, host-provided input. User text cannot create history annotations.
     pub input_media: Vec<agent_protocol::MediaPart>,
     pub pin_input: bool,
@@ -223,13 +222,6 @@ impl RuntimeConfig {
             model.and_then(|m| m.supports_images).unwrap_or(true),
             model.and_then(|m| m.supports_audio).unwrap_or(false),
         )
-    }
-
-    fn retention(&self) -> RetentionPolicy {
-        RetentionPolicy {
-            retain_client_developer_messages: self.compaction.retain_client_developer_messages,
-            retain_client_tool_outputs: self.compaction.retain_client_tool_outputs,
-        }
     }
 
     fn manual(&self, text: &str) -> bool {
@@ -321,10 +313,12 @@ pub fn check_session_ready(
     artifact: &Artifact,
     config: &RuntimeConfig,
 ) -> Result<(), RuntimeError> {
-    config
-        .compaction
-        .validate()
-        .map_err(|e| RuntimeError::new("E_MODEL_CONFIG", e.to_string()))?;
+    if config.context_budget.post_turn_compact_threshold_percent > 100 {
+        return Err(RuntimeError::new(
+            "E_MODEL_CONFIG",
+            "压缩阈值不在有效范围内",
+        ));
+    }
     let Some(model) = &artifact.runtime.model_decl else {
         return Err(RuntimeError::new(
             "E_NO_MODEL",
@@ -889,7 +883,6 @@ impl Session<'_> {
                                     self.commit_projection(messages, accum)?;
                                 } else if end > 1
                                     && !compacted
-                                    && !self.config.compaction.token_budget
                                     && matches!(
                                         failure.provider,
                                         ProviderError::ContextWindowExceeded(_)
@@ -1082,9 +1075,9 @@ impl Session<'_> {
             if let Some(usage) = usage {
                 accum.usage = Some(accum.usage.unwrap_or_default().accumulate(Some(usage)));
             }
-            let valid = result
-                .as_ref()
-                .is_ok_and(|r| !r.content.trim().is_empty() && r.tool_calls.is_empty());
+            let valid = result.as_ref().is_ok_and(|r| {
+                crate::compact::has_summary_body(&r.content) && r.tool_calls.is_empty()
+            });
             self.report_loop(
                 &LoopMetrics {
                     model_call: accum.model_calls,
@@ -1114,17 +1107,20 @@ impl Session<'_> {
                 {
                     sink.retry()
                 }
-                Err(ProviderError::ContextWindowExceeded(_)) if input.len() > 2 => {
-                    // 跳过 system，移除最旧消息及紧随其后的整组工具结果。
-                    let next = 2 + input[2..]
-                        .iter()
-                        .take_while(|m| m.role == Role::Tool && !m.is_standalone_tool_output())
-                        .count();
-                    dropped += next - 1;
-                    input.drain(1..next);
-                    sink.retry();
-                }
                 Err(error) => {
+                    if matches!(error, ProviderError::ContextWindowExceeded(_)) {
+                        // 跳过 system，移除最旧消息及整组工具结果，至少留一条历史供摘要。
+                        let next = 2 + input[2..]
+                            .iter()
+                            .take_while(|m| m.role == Role::Tool && !m.is_standalone_tool_output())
+                            .count();
+                        if next < input.len() - 1 {
+                            dropped += next - 1;
+                            input.drain(1..next);
+                            sink.retry();
+                            continue;
+                        }
+                    }
                     return Err(Failure {
                         error: map_model_error(error.clone(), self.cancel),
                         provider: error,
@@ -2620,10 +2616,10 @@ mod tests {
         let (artifact, registry) = ui_artifact();
         let mut cfg = config("k");
         cfg.auto_compact_token_limit = Some(1);
-        for cancelled in [false, true] {
+        for (content, cancelled) in [("  ", false), (SUMMARY_PREFIX, false), ("notes", true)] {
             let cancel = CancelToken::new();
             let provider = ScriptedProvider::new(vec![ChatResponse {
-                content: "  ".into(),
+                content: content.into(),
                 ..Default::default()
             }]);
             if cancelled {
