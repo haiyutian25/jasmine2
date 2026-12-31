@@ -773,7 +773,7 @@ impl Session<'_> {
         messages: &mut Vec<Message>,
     ) -> Result<(), Failure> {
         let policy = &self.artifact.runtime.loop_decl;
-        let mut tools = self.config.available_tools(self.artifact);
+        let mut tools = Cow::Borrowed(self.config.available_tools(self.artifact));
         let mut scheduler = ToolScheduler::new(
             &self.artifact.runtime,
             self.registry,
@@ -806,7 +806,7 @@ impl Session<'_> {
             return self.compact_history(
                 messages,
                 messages.len(),
-                tools,
+                &tools,
                 accum,
                 CompactionReason::Manual,
             );
@@ -833,7 +833,7 @@ impl Session<'_> {
                     let mut audio_retries = 0;
                     let pending = if accum.tool_rounds == 0 { protected } else { 0 };
                     let mut compacted =
-                        self.auto_compact(messages, pending, tools, accum, false)?;
+                        self.auto_compact(messages, pending, &tools, accum, false)?;
                     let audio_route = self.audio_route();
                     let budget_audio = audio_route.is_some();
                     if budget_audio
@@ -849,7 +849,7 @@ impl Session<'_> {
                         let projected = self.project(messages);
                         let request = ChatRequest {
                             messages: &projected,
-                            tools,
+                            tools: &tools,
                             reasoning_effort: self.config.reasoning_effort.as_deref(),
                         };
                         match self.await_model(&request, accum, &mut metrics) {
@@ -900,7 +900,7 @@ impl Session<'_> {
                                     self.compact_history(
                                         messages,
                                         end,
-                                        tools,
+                                        &tools,
                                         accum,
                                         CompactionReason::ContextLimit,
                                     )?;
@@ -944,30 +944,32 @@ impl Session<'_> {
                 }
                 LoopState::ExecuteTools(assistant) => {
                     let started = Instant::now();
-                    let outcomes =
-                        scheduler.execute(tools, &assistant.tool_calls, self.listener, self.cancel);
+                    let outcomes = scheduler.execute(
+                        &tools,
+                        &assistant.tool_calls,
+                        self.listener,
+                        self.cancel,
+                    );
                     metrics.tool_wait_ms = started.elapsed().as_millis() as u64;
                     accum.tool_wait_ms += metrics.tool_wait_ms;
                     LoopState::CommitToolGroup(assistant, outcomes.map_err(Failure::runtime)?)
                 }
                 LoopState::CommitToolGroup(assistant, outcomes) => {
                     // 只接受已通过注册、参数和权限检查的本地查询，绝不把模型参数或工具输出提升为系统指令。
-                    if let Some((reference, remaining)) = tools.split_last() {
-                        if reference.name == UI_REFERENCE
-                            && assistant
-                                .tool_calls
-                                .iter()
-                                .zip(&outcomes)
-                                .any(|(call, result)| call.name == UI_REFERENCE && !result.is_error)
-                        {
-                            if let Some(doc) = &self.artifact.prompt_pack.open_ui {
-                                messages[0].content.push_str("\n\n");
-                                messages[0].content.push_str(doc);
-                            }
-                            tools = remaining;
-                            // 系统提示词和工具定义已变化，旧的用量报告不再对应当前请求。
-                            accum.reset_context_reporting();
+                    if assistant
+                        .tool_calls
+                        .iter()
+                        .zip(&outcomes)
+                        .any(|(call, result)| call.name == UI_REFERENCE && !result.is_error)
+                    {
+                        if let Some(doc) = &self.artifact.prompt_pack.open_ui {
+                            messages[0].content.push_str("\n\n");
+                            messages[0].content.push_str(doc);
                         }
+                        // 宿主可以在装配后追加工具。只移除本轮已成功查询的语法参考。
+                        tools.to_mut().retain(|tool| tool.name != UI_REFERENCE);
+                        // 系统提示词和工具定义已变化，旧的用量报告不再对应当前请求。
+                        accum.reset_context_reporting();
                     }
                     // 整组提交。只有助手调用和全部配对结果都就绪，才允许落盘及通知监听器。
                     let index = messages.len();
@@ -1013,7 +1015,7 @@ impl Session<'_> {
                     self.report_loop(&metrics, true);
                     metrics = LoopMetrics::default();
                     // A post-turn failure cannot erase the already committed answer.
-                    let _ = self.auto_compact(messages, 0, tools, accum, true);
+                    let _ = self.auto_compact(messages, 0, &tools, accum, true);
                     return Ok(());
                 }
             };

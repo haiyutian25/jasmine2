@@ -29,11 +29,15 @@ impl FfiLinuxHost for Host {
 }
 
 #[test]
-fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
+fn linux_is_opt_in_and_still_requires_approval_after_ui_lookup() {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = socket.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
+        let lookup = json!({"choices":[{"delta":{"tool_calls":[{
+            "index":0, "id":"doc", "type":"function",
+            "function":{"name":UI_REFERENCE, "arguments":"{}"}
+        }]},"finish_reason":"tool_calls"}]});
         let call = |index: usize, args: serde_json::Value| {
             json!({"index":index, "id":format!("cmd_{index}"), "type":"function",
                 "function":{"name":"linux_shell","arguments":args.to_string()}})
@@ -46,7 +50,7 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
         ]},
                                          "finish_reason":"tool_calls"}]});
         let done = json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]});
-        for event in [&commands, &done, &done] {
+        for event in [&lookup, &commands, &done, &done] {
             let (mut stream, _) = socket.accept().unwrap();
             requests.push(read_request(&mut stream).1);
             write!(
@@ -102,7 +106,22 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
     assert_eq!(cards[0]["purpose"], "查看当前目录");
     assert_eq!(cards[1]["purpose"], "检查用户身份");
     assert_eq!(*host.ran.lock().unwrap(), ["pwd"]);
-    let tool = requests[0]["tools"]
+    let reference = "## Dynamic UI (openui-lang)";
+    for (i, request) in requests.iter().enumerate() {
+        let after_lookup = matches!(i, 1 | 2);
+        let system = request["messages"][0]["content"].as_str().unwrap();
+        assert_eq!(
+            system.matches(reference).count(),
+            usize::from(after_lookup),
+            "request {i}"
+        );
+        let tools = request["tools"].as_array().unwrap();
+        let offers = |name: &str| tools.iter().any(|t| t["function"]["name"] == name);
+        assert_eq!(offers(UI_REFERENCE), !after_lookup);
+        assert_eq!(offers("linux_shell"), i != 3);
+        assert!(offers("echo"));
+    }
+    let tool = requests[1]["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -112,11 +131,10 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
         tool["function"]["parameters"]["required"],
         json!(["command", "purpose"])
     );
-    let results = requests[1]["messages"].to_string();
+    let results = requests[2]["messages"].to_string();
     assert!(results.contains("exit_code=0") && results.contains("/root"));
     assert!(results.contains("E_TOOL_CONFIRMATION_REQUIRED"));
     assert!(results.contains("E_TOOL_ARGS"));
-    assert!(!requests[2]["tools"].to_string().contains("linux_shell"));
     drop(runtime);
     std::fs::remove_dir_all(storage).unwrap();
 }
