@@ -3,6 +3,7 @@ package com.jasmine.feature.home
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -24,6 +26,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeUp
 import com.jasmine.core.designsystem.JasmineTheme
 import com.jasmine.domain.model.AppLanguage
 import com.jasmine.domain.model.AppTheme
@@ -106,13 +111,22 @@ class SettingsMenuTest {
         val replies = mutableListOf<Boolean>()
         compose.setContent {
             JasmineTheme(darkTheme = false) {
-                LinuxCommandDialog(prompt.value) { replies.add(it) }
+                LinuxCommandSheet(prompt.value) { replies.add(it) }
             }
         }
-        compose.onNodeWithText("AI 说明的用途").assertIsDisplayed()
+        compose.onNodeWithText("用途").assertIsDisplayed()
+        compose.onNodeWithText("在手机的 Alpine Linux 中执行", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("PRoot", substring = true).assertDoesNotExist()
         compose.onNodeWithText(firstPurpose).assertIsDisplayed()
         compose.onNodeWithText(first).assertIsDisplayed()
         capture("linux-purpose", dialog = true)
+        val title = compose.onNodeWithText("允许 AI 运行这条命令吗？")
+        title.performTouchInput { swipe(center, center + Offset(0f, height * 8f)) }
+        title.assertIsDisplayed()
+        compose.onNode(isDialog()).performTouchInput { click(topCenter) }
+        title.assertIsDisplayed()
+        compose.onNodeWithText(first).performTouchInput { swipe(center, center - Offset(0f, height * 3f)) }
+        compose.onNodeWithText(first).assertIsDisplayed()
         compose.runOnIdle { assertEquals(emptyList<Boolean>(), replies) }
         click("拒绝")
         compose.runOnIdle { prompt.value = LinuxPrompt(2, "ls -la", "列出目录中的隐藏文件。") }
@@ -122,6 +136,28 @@ class SettingsMenuTest {
         compose.runOnIdle { assertEquals(listOf(false), replies) }
         click("仅允许这次")
         compose.runOnIdle { assertEquals(listOf(false, true), replies) }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h480dp-xxhdpi")
+    fun linuxCommandSheetScrollsLongCommandsWithoutMovingTheActions() {
+        val command = (1..100).joinToString("\n") { "echo $it" }
+        val replies = mutableListOf<Boolean>()
+        compose.setContent {
+            JasmineTheme(darkTheme = true) {
+                LinuxCommandSheet(LinuxPrompt(1, command, "Print the numbers.")) { replies.add(it) }
+            }
+        }
+        val purpose = compose.onNodeWithText("Purpose")
+        purpose.assertIsDisplayed()
+        compose.onNodeWithText("Allow once").assertIsDisplayed()
+        compose.onNodeWithText("Deny").assertIsDisplayed()
+        compose.onNodeWithText(command).performTouchInput { swipeUp() }
+        purpose.assertIsNotDisplayed()
+        compose.onNodeWithText("Allow once").assertIsDisplayed()
+        compose.onNodeWithText("Deny").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(emptyList<Boolean>(), replies) }
+        capture("linux-long-command", dialog = true)
     }
 
     @Test

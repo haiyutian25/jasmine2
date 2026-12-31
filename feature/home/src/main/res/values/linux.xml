@@ -18,8 +18,7 @@
     <string name="linux_failed">未能完成操作。请检查可用空间和 Linux 环境后重试。</string>
     <string name="linux_exit">退出码 %1$d</string>
     <string name="linux_review">允许 AI 运行这条命令吗？</string>
-    <string name="linux_purpose">AI 说明的用途</string>
-    <string name="linux_send">在手机的 Alpine Linux 中执行。输出会发给当前模型并保存在聊天记录中。</string>
+    <string name="linux_purpose">用途</string>
     <string name="linux_allow">仅允许这次</string>
     <string name="linux_deny">拒绝</string>
 </resources>

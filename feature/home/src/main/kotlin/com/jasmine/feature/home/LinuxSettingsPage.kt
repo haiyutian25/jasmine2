@@ -13,15 +13,20 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -143,20 +148,22 @@ internal fun LinuxSettingsPage(
                     style = text.labelLarge,
                     color = if (result.exitCode == 0) colors.primary else colors.error,
                 )
-                if (result.output.isNotEmpty()) LinuxText(result.output)
+                if (result.output.isNotEmpty()) {
+                    LinuxText(result.output, Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()))
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LinuxText(content: String) {
+private fun LinuxText(content: String, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(14.dp), color = colors.inverseSurface, contentColor = colors.inverseOnSurface) {
         SelectionContainer {
             Text(
                 content,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(14.dp),
+                modifier = modifier.fillMaxWidth().padding(14.dp),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = FontFamily.Monospace,
                     textDirection = TextDirection.Ltr,
@@ -166,14 +173,33 @@ private fun LinuxText(content: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun LinuxCommandDialog(prompt: LinuxPrompt, onAnswer: (Boolean) -> Unit) {
+internal fun LinuxCommandSheet(prompt: LinuxPrompt, onAnswer: (Boolean) -> Unit) {
     key(prompt.id) {
-        AlertDialog(
-            onDismissRequest = { onAnswer(false) },
-            title = { Text(stringResource(R.string.linux_review)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ModalBottomSheet(
+            // 只有明确点击按钮才能答复当前命令，滑动仅用于查看内容。
+            onDismissRequest = {},
+            sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            ),
+            sheetGesturesEnabled = false,
+            dragHandle = null,
+            properties = ModalBottomSheetProperties(
+                shouldDismissOnBackPress = false,
+                shouldDismissOnClickOutside = false,
+            ),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 24.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Text(stringResource(R.string.linux_review), style = MaterialTheme.typography.titleLarge)
+                Column(
+                    modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             stringResource(R.string.linux_purpose),
@@ -183,16 +209,17 @@ internal fun LinuxCommandDialog(prompt: LinuxPrompt, onAnswer: (Boolean) -> Unit
                         Text(prompt.purpose, style = MaterialTheme.typography.bodyLarge)
                     }
                     LinuxText(prompt.command)
-                    Text(stringResource(R.string.linux_send))
-                    Text(stringResource(R.string.linux_risk), style = MaterialTheme.typography.bodySmall)
                 }
-            },
-            confirmButton = {
-                Button(onClick = { onAnswer(true) }) { Text(stringResource(R.string.linux_allow)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { onAnswer(false) }) { Text(stringResource(R.string.linux_deny)) }
-            },
-        )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val buttonModifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    OutlinedButton(onClick = { onAnswer(false) }, modifier = buttonModifier) {
+                        Text(stringResource(R.string.linux_deny))
+                    }
+                    Button(onClick = { onAnswer(true) }, modifier = buttonModifier) {
+                        Text(stringResource(R.string.linux_allow))
+                    }
+                }
+            }
+        }
     }
 }

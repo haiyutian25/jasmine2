@@ -84,7 +84,7 @@ internal fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     state.linuxPrompt?.let { prompt ->
-        LinuxCommandDialog(prompt) { allow ->
+        LinuxCommandSheet(prompt) { allow ->
             viewModel.onEvent(HomeUiEvent.ResolveLinux(prompt.id, allow))
         }
     }
