@@ -63,11 +63,12 @@
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/SyncConstraints.kt: fun connectedConstraints(): Constraints
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerConfiguration.kt: fun workManagerConfiguration(workerFactory: HiltWorkerFactory): Configuration
 :core:workmanager:src/main/kotlin/com/jasmine/core/workmanager/WorkManagerModule.kt: object WorkManagerModule
-:data:src/main/kotlin/com/jasmine/data/agent/AgentChatRepositoryImpl.kt: class AgentChatRepositoryImpl @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val logger: Logger, ) : AgentChatRepository
+:data:src/main/kotlin/com/jasmine/data/agent/AgentChatRepositoryImpl.kt: class AgentChatRepositoryImpl @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val ioDispatcher: CoroutineDispatcher, private val logger: Logger, private val linux: LinuxEnvironment = LinuxEnvironment(context, ioDispatcher), ) : AgentChatRepository
 :data:src/main/kotlin/com/jasmine/data/di/DataNetworkModule.kt: object DataNetworkModule
 :data:src/main/kotlin/com/jasmine/data/di/DataStoreModule.kt: object DataStoreModule
 :data:src/main/kotlin/com/jasmine/data/di/DatabaseModule.kt: object DatabaseModule
 :data:src/main/kotlin/com/jasmine/data/di/UpdateEndpointsModule.kt: object UpdateEndpointsModule
+:data:src/main/kotlin/com/jasmine/data/linux/LinuxEnvironment.kt: class LinuxEnvironment @Inject constructor( @ApplicationContext private val context: Context, @IoDispatcher private val io: CoroutineDispatcher, ) : LinuxRepository
 :data:src/main/kotlin/com/jasmine/data/local/FavoriteOutboxEntity.kt: data class FavoriteOutboxEntity( @androidx.room.PrimaryKey val idempotencyKey: String, val accountId: String, val generation: Long, val itemId: Long, val favorite: Boolean, )
 :data:src/main/kotlin/com/jasmine/data/local/ItemDao.kt: interface ItemDao
 :data:src/main/kotlin/com/jasmine/data/local/ItemEntity.kt: data class ItemEntity( val accountId: String, val id: Long, val title: String, val body: String, val isFavorite: Boolean, )
@@ -119,6 +120,10 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface AgentRuntimeInterface
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeAgentRuntime: FfiConverter<AgentRuntime, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiLinuxControlInterface
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiLinuxControl: FfiConverter<FfiLinuxControl, Long>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiLinuxHost
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiLinuxHost: FfiConverter<FfiLinuxHost, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiPinDecisionInterface
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiPinDecision: FfiConverter<FfiPinDecision, Long>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public interface FfiSessionListener
@@ -137,6 +142,8 @@
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiConversation: FfiConverterRustBuffer<FfiConversation>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiConversationSummary ( var `id`: kotlin.String , var `title`: kotlin.String , var `updatedAtMs`: kotlin.ULong , var `messageCount`: kotlin.UInt )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiConversationSummary: FfiConverterRustBuffer<FfiConversationSummary>
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiLinuxResult ( var `exitCode`: kotlin.Int , var `output`: kotlin.String )
+:data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiLinuxResult: FfiConverterRustBuffer<FfiLinuxResult>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiLocalCustomModels ( /** * 规范化后的模型数组 JSON（字段名与 `models.json` 一致）。 */ var `modelsJson`: kotlin.String , var `availableModels`: List<kotlin.String> , /** * `models.json` 绝对/完整路径。 */ var `path`: kotlin.String )
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: public object FfiConverterTypeFfiLocalCustomModels: FfiConverterRustBuffer<FfiLocalCustomModels>
 :data:src/main/kotlin/uniffi/agent_ffi/agent_ffi.kt: data class FfiLoopMetrics ( var `modelCall`: kotlin.UInt , var `modelMs`: kotlin.ULong , var `promptTokens`: kotlin.ULong? , var `toolCalls`: kotlin.UInt , var `toolWaitMs`: kotlin.ULong , var `toolsEnabled`: kotlin.Boolean , var `success`: kotlin.Boolean )
@@ -238,6 +245,9 @@
 :domain:src/main/kotlin/com/jasmine/domain/repository/AppUpdateRepository.kt: interface AppUpdateRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/CrashLogRepository.kt: interface CrashLogRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/ItemRepository.kt: interface ItemRepository
+:domain:src/main/kotlin/com/jasmine/domain/repository/LinuxRepository.kt: data class LinuxStatus(val architecture: String, val installed: Boolean, val enabled: Boolean)
+:domain:src/main/kotlin/com/jasmine/domain/repository/LinuxRepository.kt: data class LinuxResult(val exitCode: Int, val output: String)
+:domain:src/main/kotlin/com/jasmine/domain/repository/LinuxRepository.kt: interface LinuxRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/SessionRepository.kt: interface SessionRepository
 :domain:src/main/kotlin/com/jasmine/domain/repository/SyncScheduler.kt: interface SyncScheduler
 :domain:src/main/kotlin/com/jasmine/domain/repository/UiPreferencesRepository.kt: interface UiPreferencesRepository

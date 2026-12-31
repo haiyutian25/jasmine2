@@ -83,6 +83,11 @@ internal fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    state.linuxPrompt?.let { prompt ->
+        LinuxCommandDialog(prompt) { allow ->
+            viewModel.onEvent(HomeUiEvent.ResolveLinux(prompt.id, allow))
+        }
+    }
     state.pinPrompt?.let { prompt ->
         PinBeforeCompactionDialog(prompt) { selected ->
             viewModel.onEvent(HomeUiEvent.ResolvePins(prompt.id, selected))

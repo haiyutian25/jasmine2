@@ -73,6 +73,8 @@ data class ChatPinChoice(val id: Long, val role: ChatRole, val text: String, val
 
 /** Agent 流式对话事件。 */
 sealed interface ChatStreamEvent {
+    class LinuxRequest(val command: String, val respond: (Boolean) -> Unit) : ChatStreamEvent
+
     /** null 跳过并保留原状，空列表表示用户确认取消所有可选消息的固定。 */
     class PinRequest(
         val manual: Boolean,

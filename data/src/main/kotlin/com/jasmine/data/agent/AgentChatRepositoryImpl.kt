@@ -3,6 +3,8 @@ package com.jasmine.data.agent
 import android.content.Context
 import androidx.core.content.edit
 import com.jasmine.core.common.IoDispatcher
+import com.jasmine.data.linux.LinuxEnvironment
+import com.jasmine.data.linux.LinuxHost
 import com.jasmine.core.logger.Logger
 import com.jasmine.domain.model.ChatCompactionSettings
 import com.jasmine.domain.model.ChatContextInput
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -72,6 +75,7 @@ class AgentChatRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val logger: Logger,
+    private val linux: LinuxEnvironment = LinuxEnvironment(context, ioDispatcher),
 ) : AgentChatRepository {
     private val prefs by lazy {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -223,6 +227,10 @@ class AgentChatRepositoryImpl @Inject constructor(
                 ensureActive()
                 val session = when {
                     message.isCompactCommand(input) -> agentRuntime.compactConversation(request, listener)
+                    linux.enabled -> agentRuntime.startLinuxSession(
+                        request, input.toContextJson(), listener,
+                        LinuxHost(linux, { isActive }) { trySendBlocking(it).isSuccess },
+                    )
                     input.isEmpty -> agentRuntime.startSession(request, listener)
                     else -> agentRuntime.startSessionWithContext(request, input.toContextJson(), listener)
                 }

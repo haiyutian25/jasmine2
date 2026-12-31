@@ -16,6 +16,11 @@ val hasReleaseSigning = !releaseKeystoreFile.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
 android {
+    // Android must extract the PRoot executable and loader into nativeLibraryDir.
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += setOf("**/libproot*.so", "**/libtalloc.so", "**/libandroid-shmem.so")
+    }
     namespace = "com.lhzkml.ja"
     defaultConfig {
         applicationId = "com.lhzkml.ja"

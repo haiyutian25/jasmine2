@@ -1,0 +1,11 @@
+// Use a separate application ID so the smoke test cannot change a regular Jasmine install.
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.androidComponents.finalizeDsl { android ->
+                android.buildTypes.debug.applicationIdSuffix = '.linuxcheck'
+                android.sourceSets.androidTest.kotlin.srcDir(project.rootProject.file('scripts/linux/device'))
+            }
+        }
+    }
+}

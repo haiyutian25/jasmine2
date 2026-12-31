@@ -34,6 +34,7 @@ import com.jasmine.domain.model.ChatPinChoice
 import com.jasmine.domain.model.ChatProviderConfig
 import com.jasmine.domain.model.ChatRole
 import com.jasmine.domain.model.NavigationStyle
+import com.jasmine.domain.repository.LinuxStatus
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -75,6 +76,47 @@ class SettingsMenuTest {
             supportsReasoning = false,
         ),
     )
+
+    @Test
+    fun localLinuxCommandChecksUtf8BytesBeforeRunning() {
+        val status = LinuxStatus("arm64-v8a", installed = true, enabled = false)
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            JasmineTheme(darkTheme = false) {
+                LinuxSettingsPage(LinuxState(status), {}, {}, { calls.add(it) }, {}, {})
+            }
+        }
+        compose.onNodeWithText("允许 AI 请求执行命令").assertIsOff()
+        val field = compose.onNodeWithText("本机命令")
+        val run = compose.onNodeWithText("运行命令")
+        val atLimit = "字".repeat(1365) + "a"
+        field.performScrollTo().performTextReplacement(atLimit + "b")
+        compose.onNodeWithText("命令超过 4096 字节", substring = true).assertExists()
+        run.assertIsNotEnabled()
+        field.performTextReplacement(atLimit)
+        run.performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(atLimit), calls) }
+    }
+
+    @Test
+    fun linuxApprovalShowsTheWholeCommandAndNeverReusesAnAnswer() {
+        val first = "cat /etc/alpine-release\npwd"
+        val prompt = mutableStateOf(LinuxPrompt(1, first))
+        val replies = mutableListOf<Boolean>()
+        compose.setContent {
+            JasmineTheme(darkTheme = false) {
+                LinuxCommandDialog(prompt.value) { replies.add(it) }
+            }
+        }
+        compose.onNodeWithText(first).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(emptyList<Boolean>(), replies) }
+        click("拒绝")
+        compose.runOnIdle { prompt.value = LinuxPrompt(2, "ls -la") }
+        compose.onNodeWithText("ls -la").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(false), replies) }
+        click("仅允许这次")
+        compose.runOnIdle { assertEquals(listOf(false, true), replies) }
+    }
 
     @Test
     fun contextSettingsValidateThresholdsAndSaveOnlyTheActiveProfile() {

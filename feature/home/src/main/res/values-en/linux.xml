@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linux_title">Linux environment</string>
+    <string name="linux_intro">Alpine Linux is included in the app. Install offline without root, then use apk to add packages. Files stay in the app.</string>
+    <string name="linux_ready">Installed</string>
+    <string name="linux_pending">Not installed</string>
+    <string name="linux_setup">Install and verify</string>
+    <string name="linux_working">Working…</string>
+    <string name="linux_chat">Let AI request commands</string>
+    <string name="linux_scope">Review each command individually. Output goes to the current model. Turning this off removes the tool from the next turn.</string>
+    <string name="linux_risk">PRoot cannot isolate malicious code. Commands may access app data, modify files or use the network. Run only commands you trust.</string>
+    <string name="linux_manual">Local command</string>
+    <string name="linux_hint">Each command starts in /root with a 45-second limit. Local output is not sent to AI.</string>
+    <string name="linux_too_long">Command exceeds 4096 bytes. Shorten it or run it in parts.</string>
+    <string name="linux_run">Run command</string>
+    <string name="linux_stop">Stop command</string>
+    <string name="linux_retry">Retry</string>
+    <string name="linux_failed">Could not complete the operation. Check free space and the Linux environment, then try again.</string>
+    <string name="linux_exit">Exit code %1$d</string>
+    <string name="linux_review">Allow AI to run this command?</string>
+    <string name="linux_send">Runs in Alpine Linux on this phone. Output is sent to the current model and saved in chat history.</string>
+    <string name="linux_allow">Allow once</string>
+    <string name="linux_deny">Deny</string>
+</resources>

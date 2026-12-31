@@ -89,6 +89,7 @@ internal data class ChatMessageUi(
 }
 
 internal data class PinPrompt(val id: Long, val manual: Boolean, val choices: List<ChatPinChoice>)
+internal data class LinuxPrompt(val id: Long, val command: String)
 
 internal data class HomeUiState(
     val messages: List<ChatMessageUi> = emptyList(),
@@ -97,6 +98,7 @@ internal data class HomeUiState(
     val attachments: List<String> = emptyList(),
     val isSending: Boolean = false,
     val pinPrompt: PinPrompt? = null,
+    val linuxPrompt: LinuxPrompt? = null,
     /** 正在从历史记录加载某条会话，界面已切到聊天页并显示加载中。 */
     val isLoadingConversation: Boolean = false,
     val config: ChatProviderConfig = ChatProviderConfig(),
@@ -156,6 +158,7 @@ internal sealed interface HomeUiEvent {
     data object SendMessage : HomeUiEvent
     data object CancelGeneration : HomeUiEvent
     data class ResolvePins(val promptId: Long, val selected: List<Long>?) : HomeUiEvent
+    data class ResolveLinux(val promptId: Long, val allow: Boolean) : HomeUiEvent
     /** 清空当前对话，开启新会话。 */
     data object NewConversation : HomeUiEvent
     /** 打开一条历史会话。 */

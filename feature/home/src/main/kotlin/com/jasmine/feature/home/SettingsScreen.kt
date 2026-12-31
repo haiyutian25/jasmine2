@@ -133,6 +133,7 @@ internal enum class SettingsPage {
     PREVIEW,
     MODEL_PROVIDER,
     CONTEXT,
+    LINUX,
     UPDATE,
     ABOUT,
     CRASH_LOG,
@@ -200,6 +201,7 @@ internal fun SettingsRoute(
                         onOpenPreview = { page = SettingsPage.PREVIEW },
                         onOpenModelProvider = { page = SettingsPage.MODEL_PROVIDER },
                         onOpenContext = { page = SettingsPage.CONTEXT },
+                        onOpenLinux = { page = SettingsPage.LINUX },
                         onOpenUpdate = { page = SettingsPage.UPDATE },
                         onOpenAbout = { page = SettingsPage.ABOUT },
                         onOpenCrashLog = { page = SettingsPage.CRASH_LOG },
@@ -225,6 +227,7 @@ internal fun SettingsRoute(
                         onDelete = onDeleteModelProfile,
                     )
 
+                    SettingsPage.LINUX -> LinuxSettingsRoute()
                     SettingsPage.CONTEXT -> ContextSettingsPage(
                         profile = state.activeProfile,
                         onSave = onSaveCompaction,
@@ -289,6 +292,7 @@ private fun SettingsMenuPage(
     onOpenPreview: () -> Unit,
     onOpenModelProvider: () -> Unit,
     onOpenContext: () -> Unit,
+    onOpenLinux: () -> Unit,
     onOpenUpdate: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenCrashLog: () -> Unit,
@@ -328,6 +332,13 @@ private fun SettingsMenuPage(
                     title = stringResource(R.string.context_settings),
                     tone = MenuTone.Teal,
                     onClick = onOpenContext,
+                )
+                SettingsGroupDivider()
+                SettingsMenuRow(
+                    icon = LucideR.drawable.lucide_ic_terminal,
+                    title = stringResource(R.string.linux_title),
+                    tone = MenuTone.Blue,
+                    onClick = onOpenLinux,
                 )
                 SettingsGroupDivider()
                 SettingsMenuRow(

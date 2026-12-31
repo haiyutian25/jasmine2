@@ -1,0 +1,31 @@
+Jasmine Linux runtime
+
+The two Alpine Linux 3.25.1 miniroot filesystems are repacked from
+https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/ (aarch64 and x86_64).
+Their /lib/apk/db/installed files identify every package, version, license
+and aports commit. For each package, use the recorded c field for the
+revision and o field for the origin in the following source tree.
+https://gitlab.alpinelinux.org/alpine/aports/-/tree/<revision>/main/<origin>
+The APKBUILD files specify sources, patches and build instructions.
+https://distfiles.alpinelinux.org/distfiles/v3.25/
+
+Alpine includes alpine-baselayout, alpine-keys, alpine-release, apk-tools,
+BusyBox, ca-certificates-bundle, OpenSSL, musl, scanelf and zlib. The
+individual component licenses apply. See also GPL-2.0.txt, Apache-2.0.txt,
+MPL-2.0.txt, musl.txt and zlib.txt alongside this notice.
+
+Host executables and libraries come from Termux main packages.
+https://packages.termux.dev/apt/termux-main/
+https://github.com/termux/termux-packages/tree/master/packages
+
+PRoot and loader 5.1.107.106 (GPL-2.0)
+https://github.com/termux/proot/tree/v5.1.107.106
+libtalloc 2.6.0 (Termux package license GPL-3.0)
+https://www.samba.org/ftp/talloc/talloc-2.6.0.tar.gz
+libandroid-shmem 0.7 (BSD, see libandroid-shmem.txt)
+https://github.com/termux/libandroid-shmem
+
+Jasmine renames the host executables for Android packaging and changes
+the libtalloc.so.2 ELF dependency and SONAME to libtalloc.so. The Alpine
+archives are repacked using relative symlinks. See scripts/linux/package_runtime.py
+in the Jasmine source tree for the exact inputs, checksums and modifications.

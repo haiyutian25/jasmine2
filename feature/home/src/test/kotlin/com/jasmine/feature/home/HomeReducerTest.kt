@@ -13,6 +13,25 @@ import org.junit.Test
 
 class HomeReducerTest {
     @Test
+    fun linuxApprovalCannotSurviveCancellationOrConversationChanges() {
+        val sending = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
+        val request = HomeMutation.LinuxPromptChanged(LinuxPrompt(3, "pwd"))
+        val pending = HomeReducer.reduce(sending, request)
+        assertEquals("pwd", pending.linuxPrompt?.command)
+        assertEquals(ChatToolKind.SHELL, toolKindFor("linux_shell"))
+        for (end in listOf(
+            HomeMutation.ChatCancelled(2),
+            HomeMutation.ChatCompleted(2),
+            HomeMutation.ConversationLoading,
+            HomeMutation.ConversationCleared,
+        )) {
+            val finished = HomeReducer.reduce(pending, end)
+            assertEquals(null, finished.linuxPrompt)
+            assertEquals(null, HomeReducer.reduce(finished, request).linuxPrompt)
+        }
+    }
+
+    @Test
     fun sendAppendsUserAndStreamingAssistantMessages() {
         val state = HomeReducer.reduce(
             HomeUiState(input = "你好"),

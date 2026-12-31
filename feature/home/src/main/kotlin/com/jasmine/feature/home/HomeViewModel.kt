@@ -84,6 +84,7 @@ internal class HomeViewModel @Inject constructor(
     private val toolStartedAt = mutableMapOf<String, Long>()
     private val compactionStartedAt = mutableMapOf<Long, Long>()
     private var pendingPins: ChatStreamEvent.PinRequest? = null
+    private var pendingLinux: ChatStreamEvent.LinuxRequest? = null
 
     /** 待安装的 APK 路径；界面取走并拉起安装器后置空。 */
     val pendingInstall = MutableStateFlow<String?>(null)
@@ -116,6 +117,13 @@ internal class HomeViewModel @Inject constructor(
             is HomeUiEvent.ChatInputChanged -> dispatch(HomeMutation.ChatInputChanged(event.text))
             HomeUiEvent.SendMessage -> sendMessage()
             HomeUiEvent.CancelGeneration -> cancelGeneration()
+            is HomeUiEvent.ResolveLinux -> {
+                if (uiState.value.linuxPrompt?.id != event.promptId) return
+                val request = pendingLinux ?: return
+                pendingLinux = null
+                dispatch(HomeMutation.LinuxPromptChanged(null))
+                request.respond(event.allow)
+            }
             is HomeUiEvent.ResolvePins -> {
                 if (uiState.value.pinPrompt?.id != event.promptId) return
                 val request = pendingPins ?: return
@@ -213,6 +221,12 @@ internal class HomeViewModel @Inject constructor(
                         is ChatStreamEvent.ContextUsage -> {
                             dispatch(HomeMutation.ContextUsageUpdated(event.usage))
                         }
+                        is ChatStreamEvent.LinuxRequest -> {
+                            finishReasoning(assistantId)
+                            pendingLinux = event
+                            val prompt = LinuxPrompt(messageIds.getAndIncrement(), event.command)
+                            dispatch(HomeMutation.LinuxPromptChanged(prompt))
+                        }
                         is ChatStreamEvent.PinRequest -> {
                             finishReasoning(assistantId)
                             pendingPins = event
@@ -292,6 +306,7 @@ internal class HomeViewModel @Inject constructor(
 
     private fun finishTurn(assistantId: Long, failure: String? = null) {
         if (activeAssistantId != assistantId) return
+        pendingLinux = null
         pendingPins = null
         activeAssistantId = null
         finishReasoning(assistantId)
@@ -315,6 +330,7 @@ internal class HomeViewModel @Inject constructor(
 
     private fun cancelGeneration(refresh: Boolean = true) {
         val assistantId = activeAssistantId ?: return
+        pendingLinux = null
         pendingPins = null
         activeAssistantId = null
         agentChatRepository.cancel()

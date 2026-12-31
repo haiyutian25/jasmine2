@@ -35,6 +35,8 @@ mod generated {
 
 mod context_input;
 use context_input::ContextInput;
+mod linux;
+pub use linux::{FfiLinuxControl, FfiLinuxHost, FfiLinuxResult};
 mod pin_request;
 pub use pin_request::{FfiPinChoice, FfiPinDecision};
 
@@ -377,9 +379,17 @@ pub trait FfiSessionListener: Send + Sync {
 
 struct FfiListenerAdapter {
     listener: Arc<dyn FfiSessionListener>,
+    linux: Option<Arc<linux::LinuxTool>>,
+    cancel: agent_core::CancelToken,
 }
 
 impl SessionListener for FfiListenerAdapter {
+    fn confirm_tool_call(&self, call: &agent_protocol::ToolCall) -> bool {
+        self.linux
+            .as_ref()
+            .is_some_and(|tool| tool.confirm(call, &self.cancel))
+    }
+
     fn select_pins(
         &self,
         reason: CompactionReason,
@@ -972,7 +982,7 @@ impl AgentRuntime {
         request: SessionRequest,
         listener: Arc<dyn FfiSessionListener>,
     ) -> Result<Arc<SessionHandle>, AgentFfiError> {
-        self.start_with_input(request, ContextInput::default(), listener)
+        self.start_with_input(request, ContextInput::default(), listener, None)
     }
 
     /// 仅触发压缩。命令和摘要均不写入可见聊天记录。
@@ -992,7 +1002,23 @@ impl AgentRuntime {
         context_json: String,
         listener: Arc<dyn FfiSessionListener>,
     ) -> Result<Arc<SessionHandle>, AgentFfiError> {
-        self.start_with_input(request, ContextInput::parse(&context_json)?, listener)
+        self.start_with_input(request, ContextInput::parse(&context_json)?, listener, None)
+    }
+
+    /// Linux is an explicit host capability, never a flag parsed from chat content.
+    pub fn start_linux_session(
+        &self,
+        request: SessionRequest,
+        context_json: String,
+        listener: Arc<dyn FfiSessionListener>,
+        host: Arc<dyn FfiLinuxHost>,
+    ) -> Result<Arc<SessionHandle>, AgentFfiError> {
+        self.start_with_input(
+            request,
+            ContextInput::parse(&context_json)?,
+            listener,
+            Some(host),
+        )
     }
 }
 
@@ -1002,6 +1028,7 @@ impl AgentRuntime {
         request: SessionRequest,
         input: ContextInput,
         listener: Arc<dyn FfiSessionListener>,
+        host: Option<Arc<dyn FfiLinuxHost>>,
     ) -> Result<Arc<SessionHandle>, AgentFfiError> {
         let mut runtime_config = RuntimeConfig {
             protocol: request.protocol,
@@ -1109,8 +1136,12 @@ impl AgentRuntime {
             runtime_config.initial_prefill_input_tokens = budget.prefill_input_tokens;
         }
 
-        let artifact = Arc::clone(&self.artifact);
-        let registry = Arc::clone(&self.registry);
+        let mut artifact = Arc::clone(&self.artifact);
+        let mut registry = Arc::clone(&self.registry);
+        let linux = host.map(|host| Arc::new(linux::LinuxTool(host)));
+        if let Some(tool) = &linux {
+            tool.attach(&mut artifact, &mut registry);
+        }
         let store = Arc::clone(&self.store);
         let usage_cache = Arc::clone(&self.usage_cache);
         let cancel = agent_core::CancelToken::new();
@@ -1123,6 +1154,8 @@ impl AgentRuntime {
         self.runtime.spawn_blocking(move || {
             let adapter = FfiListenerAdapter {
                 listener: Arc::clone(&listener),
+                linux,
+                cancel: cancel.clone(),
             };
             let observer = FfiObserver {
                 rounds: Mutex::default(),
@@ -1473,6 +1506,7 @@ fn build_preview(artifact: &Artifact) -> AssemblyPreview {
 #[cfg(test)]
 mod tests {
     mod compaction;
+    mod linux_session;
 
     use super::*;
     use agent_runtime::BASE_INSTRUCTIONS;

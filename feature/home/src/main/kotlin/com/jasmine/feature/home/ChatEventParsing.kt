@@ -88,7 +88,7 @@ internal fun toolKindFor(name: String): ChatToolKind {
             ChatToolKind.WRITE
         key in setOf("edit", "edit_file", "apply_patch", "multiedit", "file_diff", "str_replace", "replace_file", "patch") ->
             ChatToolKind.EDIT
-        key in setOf("bash", "shell", "exec_command", "run_command", "terminal", "run_terminal_cmd", "execute_command") ->
+        key in setOf("bash", "shell", "linux_shell", "exec_command", "run_command", "terminal", "run_terminal_cmd", "execute_command") ->
             ChatToolKind.SHELL
         key in setOf("python", "run_python", "python_execute", "execute_python", "run_python_script", "py") ->
             ChatToolKind.PYTHON

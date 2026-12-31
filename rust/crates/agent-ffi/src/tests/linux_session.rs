@@ -1,0 +1,92 @@
+use super::*;
+use serde_json::json;
+use std::{io::Write, net::TcpListener, sync::Mutex, time::Duration};
+
+#[derive(Default)]
+struct Host {
+    reviewed: Mutex<Vec<String>>,
+    ran: Mutex<Vec<String>>,
+}
+
+impl FfiLinuxHost for Host {
+    fn confirm(&self, command: String, control: Arc<FfiLinuxControl>) -> bool {
+        assert!(!control.cancelled());
+        self.reviewed.lock().unwrap().push(command.clone());
+        command == "pwd"
+    }
+
+    fn execute(&self, command: String, control: Arc<FfiLinuxControl>) -> FfiLinuxResult {
+        assert!(!control.cancelled());
+        self.ran.lock().unwrap().push(command);
+        FfiLinuxResult {
+            exit_code: 0,
+            output: "/root".into(),
+        }
+    }
+}
+
+#[test]
+fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = socket.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        let call = |index: usize, command: &str| {
+            json!({"index":index, "id":format!("cmd_{index}"), "type":"function",
+                "function":{"name":"linux_shell","arguments":json!({"command":command}).to_string()}})
+        };
+        let commands = json!({"choices":[{"delta":{"tool_calls":[call(0, "pwd"), call(1, "id")]},
+                                         "finish_reason":"tool_calls"}]});
+        let done = json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]});
+        for event in [&commands, &done, &done] {
+            let (mut stream, _) = socket.accept().unwrap();
+            requests.push(read_request(&mut stream).1);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\ndata: [DONE]\n\n"
+            )
+            .unwrap();
+        }
+        requests
+    });
+    let storage = temp_storage("linux-session");
+    let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
+    let host = Arc::new(Host::default());
+    for enabled in [true, false] {
+        let request = SessionRequest {
+            prompt: "linux_shell".into(),
+            conversation_id: None,
+            protocol: Some("openai".into()),
+            api: None,
+            base_url: format!("http://{address}"),
+            api_key: "fixture".into(),
+            model: "demo".into(),
+            reasoning_effort: None,
+        };
+        let (sender, events) = std::sync::mpsc::channel();
+        let listener = Arc::new(ChannelListener { sender });
+        let _handle = if enabled {
+            runtime.start_linux_session(request, "{}".into(), listener, host.clone())
+        } else {
+            runtime.start_session(request, listener)
+        }
+        .unwrap();
+        loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                SessionEvent::Finished => break,
+                SessionEvent::Error(code, detail) => panic!("{code}: {detail}"),
+                _ => {}
+            }
+        }
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(*host.reviewed.lock().unwrap(), ["pwd", "id"]);
+    assert_eq!(*host.ran.lock().unwrap(), ["pwd"]);
+    assert!(requests[0]["tools"].to_string().contains("linux_shell"));
+    let results = requests[1]["messages"].to_string();
+    assert!(results.contains("exit_code=0") && results.contains("/root"));
+    assert!(results.contains("E_TOOL_CONFIRMATION_REQUIRED"));
+    assert!(!requests[2]["tools"].to_string().contains("linux_shell"));
+    drop(runtime);
+    std::fs::remove_dir_all(storage).unwrap();
+}

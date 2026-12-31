@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="linux_title">Linux 环境</string>
+    <string name="linux_intro">Alpine Linux 随应用提供。首次安装在本机解压，无需 Root。可用 apk 安装软件，文件保存在应用内。</string>
+    <string name="linux_ready">已安装</string>
+    <string name="linux_pending">未安装</string>
+    <string name="linux_setup">安装并检查</string>
+    <string name="linux_working">正在处理…</string>
+    <string name="linux_chat">允许 AI 请求执行命令</string>
+    <string name="linux_scope">每条命令都要单独确认。命令输出会发给当前模型。关闭开关后，下一轮对话将不再提供此工具。</string>
+    <string name="linux_risk">PRoot 不能隔离恶意代码。命令可能访问应用数据、修改文件或联网。只运行你信任的命令。</string>
+    <string name="linux_manual">本机命令</string>
+    <string name="linux_hint">每次从 /root 开始，限时 45 秒。这里的输出不会发给 AI。</string>
+    <string name="linux_too_long">命令超过 4096 字节，请缩短或分次运行。</string>
+    <string name="linux_run">运行命令</string>
+    <string name="linux_stop">停止运行</string>
+    <string name="linux_retry">重试</string>
+    <string name="linux_failed">未能完成操作。请检查可用空间和 Linux 环境后重试。</string>
+    <string name="linux_exit">退出码 %1$d</string>
+    <string name="linux_review">允许 AI 运行这条命令吗？</string>
+    <string name="linux_send">在手机的 Alpine Linux 中执行。输出会发给当前模型并保存在聊天记录中。</string>
+    <string name="linux_allow">仅允许这次</string>
+    <string name="linux_deny">拒绝</string>
+</resources>
