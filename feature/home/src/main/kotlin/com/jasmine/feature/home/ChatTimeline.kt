@@ -514,13 +514,43 @@ internal fun ChatToolEventRow(
         if (!card.isRunning && detailAvailable) manual = !expanded
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 37.dp)
             .clip(RoundedCornerShape(9.dp))
             .clickable(enabled = !card.isRunning && detailAvailable, onClick = toggle)
             .padding(end = 2.dp),
+    ) {
+        ToolEventHeader(card, presentation, detailAvailable, expanded, palette)
+        presentation.purpose?.let { purpose ->
+            Text(
+                text = purpose,
+                modifier = Modifier.padding(start = 34.dp, bottom = 6.dp),
+                color = palette.secondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+    if (expanded) {
+        Box(Modifier.fillMaxWidth().padding(start = 34.dp, end = 1.dp, top = 4.dp, bottom = 9.dp)) {
+            ToolEventDetail(card, presentation, palette, onCopyResult)
+        }
+    }
+}
+
+@Composable
+private fun ToolEventHeader(
+    card: ChatToolCardUi,
+    presentation: ChatToolPresentation,
+    detailAvailable: Boolean,
+    expanded: Boolean,
+    palette: ChatEventPalette,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 37.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -571,11 +601,6 @@ internal fun ChatToolEventRow(
                 Spacer(Modifier.weight(1f))
                 EventMeta(card.durationMs, card.status, palette)
             }
-        }
-    }
-    if (expanded) {
-        Box(Modifier.fillMaxWidth().padding(start = 34.dp, end = 1.dp, top = 4.dp, bottom = 9.dp)) {
-            ToolEventDetail(card, presentation, palette, onCopyResult)
         }
     }
 }

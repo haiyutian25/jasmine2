@@ -174,8 +174,16 @@ internal fun LinuxCommandDialog(prompt: LinuxPrompt, onAnswer: (Boolean) -> Unit
             title = { Text(stringResource(R.string.linux_review)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.linux_send))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            stringResource(R.string.linux_purpose),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(prompt.purpose, style = MaterialTheme.typography.bodyLarge)
+                    }
                     LinuxText(prompt.command)
+                    Text(stringResource(R.string.linux_send))
                     Text(stringResource(R.string.linux_risk), style = MaterialTheme.typography.bodySmall)
                 }
             },

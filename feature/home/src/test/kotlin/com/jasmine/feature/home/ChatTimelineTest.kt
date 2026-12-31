@@ -3,6 +3,7 @@ package com.jasmine.feature.home
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -51,10 +52,43 @@ class ChatTimelineTest {
     )
 
     @Test
-    fun terminalDetailShowsCodeBoxAndCollapses() {
+    fun linuxCommandFinishesCollapsedAndCanBeOpenedWhileReplyStreams() {
+        val sending = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "查看目录"))
+        val purpose = "确认当前工作目录。"
+        val started = HomeMutation.ChatToolStarted(2, "cmd", "linux_shell", """{"command":"pwd","purpose":"$purpose"}""")
+        val state = mutableStateOf(HomeReducer.reduce(sending, started))
+        compose.setContent {
+            JasmineTheme { ChatAssistantTimeline(state.value.messages.last(), onCopyResult = {}) }
+        }
+        compose.onNodeWithText("正在运行命令…").assertIsDisplayed()
+        compose.onNodeWithText(purpose).assertIsDisplayed()
+        val output = "exit_code=0\n/root"
+        compose.runOnIdle {
+            val result = HomeMutation.ChatToolFinished(2, "cmd", output, false, false, 300)
+            state.value = HomeReducer.reduce(state.value, result)
+        }
+        compose.onNodeWithText("pwd").assertIsDisplayed()
+        compose.onNodeWithText(purpose).assertIsDisplayed()
+        compose.onNodeWithText("0.3s").assertIsDisplayed()
+        compose.onNodeWithText("$ pwd").assertDoesNotExist()
+        compose.onNodeWithText(output).assertDoesNotExist()
+        compose.onNodeWithText(purpose).performClick()
+        compose.onNodeWithText("$ pwd").assertIsDisplayed()
+        compose.runOnIdle { state.value = HomeReducer.reduce(state.value, HomeMutation.ChatCompleted(2)) }
+        compose.onNodeWithText(purpose).assertIsDisplayed()
+        compose.onNodeWithText(output).assertIsDisplayed()
+        compose.onNodeWithText("运行命令").performClick()
+        compose.onNodeWithText(purpose).assertIsDisplayed()
+        compose.onNodeWithText(output).assertDoesNotExist()
+    }
+
+    @Test
+    fun completedTerminalDetailIsCollapsedUntilTapped() {
         show(tool("run_command", """{"command":"python example.py"}""", "0.2"))
         compose.onNodeWithText("运行命令").assertIsDisplayed()
         compose.onNodeWithText("python example.py").assertIsDisplayed()
+        compose.onNodeWithText("$ python example.py").assertDoesNotExist()
+        compose.onNodeWithText("运行命令").performClick()
         compose.onNodeWithText("$ python example.py").assertIsDisplayed()
         compose.onNodeWithText("成功").assertIsDisplayed()
         compose.onNodeWithText("0.2").assertIsDisplayed()
@@ -147,10 +181,14 @@ class ChatTimelineTest {
     }
 
     @Test
-    fun failedAndCancelledEventsShowStatusMarks() {
+    fun failedCommandShowsStatusWithDetailsCollapsed() {
         show(tool("run_command", """{"command":"false"}""", "failed", ToolStatus.FAILED, durationMs = null))
         compose.onNodeWithText("运行命令").assertIsDisplayed()
+        compose.onNodeWithText("✕").assertIsDisplayed()
+        compose.onNodeWithText("failed").assertDoesNotExist()
+        compose.onNodeWithText("运行命令").performClick()
         compose.onNodeWithText("失败").assertIsDisplayed()
+        compose.onNodeWithText("failed").assertIsDisplayed()
     }
 
     @Test
@@ -171,6 +209,7 @@ class ChatTimelineTest {
                 }
             }
         }
+        compose.onNodeWithText("运行命令").performClick()
         val detailBounds = compose.onNodeWithText("$ python example.py").fetchSemanticsNode().boundsInRoot
         val nextHeaderBounds = compose.onNodeWithText("运行 Python 脚本").fetchSemanticsNode().boundsInRoot
         assertTrue(detailBounds.bottom <= nextHeaderBounds.top + 1f)

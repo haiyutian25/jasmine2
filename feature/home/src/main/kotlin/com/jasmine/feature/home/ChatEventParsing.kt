@@ -40,6 +40,7 @@ internal data class ChatToolPresentation(
     val label: String,
     val runningLabel: String,
     val hint: String? = null,
+    val purpose: String? = null,
     val badge: String? = null,
     val defaultExpanded: Boolean = false,
     val sources: List<WebSource> = emptyList(),
@@ -176,7 +177,7 @@ internal fun chatToolPresentation(card: ChatToolCardUi): ChatToolPresentation {
                 label = "运行命令",
                 runningLabel = "正在运行命令",
                 hint = command?.lineSequence()?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }?.let(::shortHint),
-                defaultExpanded = true,
+                purpose = args.stringField("purpose"),
             )
         }
         ChatToolKind.PYTHON -> ChatToolPresentation(

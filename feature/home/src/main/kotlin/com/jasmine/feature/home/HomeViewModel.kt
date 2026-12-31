@@ -224,7 +224,7 @@ internal class HomeViewModel @Inject constructor(
                         is ChatStreamEvent.LinuxRequest -> {
                             finishReasoning(assistantId)
                             pendingLinux = event
-                            val prompt = LinuxPrompt(messageIds.getAndIncrement(), event.command)
+                            val prompt = LinuxPrompt(messageIds.getAndIncrement(), event.command, event.purpose)
                             dispatch(HomeMutation.LinuxPromptChanged(prompt))
                         }
                         is ChatStreamEvent.PinRequest -> {

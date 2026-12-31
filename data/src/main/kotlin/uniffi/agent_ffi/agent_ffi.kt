@@ -739,7 +739,7 @@ internal interface UniffiCallbackInterfaceFfiSessionListenerMethod9 : com.sun.jn
     fun callback(`uniffiHandle`: Long,`attempt`: Int,`delayMs`: Long,`layer`: RustBuffer.ByValue,`uniffiOutReturn`: Pointer,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceFfiLinuxHostMethod0 : com.sun.jna.Callback {
-    fun callback(`uniffiHandle`: Long,`command`: RustBuffer.ByValue,`control`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
+    fun callback(`uniffiHandle`: Long,`command`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`control`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
 internal interface UniffiCallbackInterfaceFfiLinuxHostMethod1 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`command`: RustBuffer.ByValue,`control`: Long,`uniffiOutReturn`: RustBuffer,uniffiCallStatus: UniffiRustCallStatus,)
@@ -1038,7 +1038,7 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_agent_ffi_fn_init_callback_vtable_ffilinuxhost(`vtable`: UniffiVTableCallbackInterfaceFfiLinuxHost,
     ): Unit
-    external fun uniffi_agent_ffi_fn_method_ffilinuxhost_confirm(`ptr`: Long,`command`: RustBuffer.ByValue,`control`: Long,uniffi_out_err: Pointer,
+    external fun uniffi_agent_ffi_fn_method_ffilinuxhost_confirm(`ptr`: Long,`command`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`control`: Long,uniffi_out_err: Pointer,
     ): Byte
     external fun uniffi_agent_ffi_fn_method_ffilinuxhost_execute(`ptr`: Long,`command`: RustBuffer.ByValue,`control`: Long,uniffi_out_err: Pointer,
     ): RustBuffer.ByValue
@@ -1275,7 +1275,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_agent_ffi_checksum_method_ffilinuxcontrol_cancelled() and 0xFFFF) != 16949) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_agent_ffi_checksum_method_ffilinuxhost_confirm() and 0xFFFF) != 11298) {
+    if ((lib.uniffi_agent_ffi_checksum_method_ffilinuxhost_confirm() and 0xFFFF) != 9170) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_agent_ffi_checksum_method_ffilinuxhost_execute() and 0xFFFF) != 15166) {
@@ -2793,7 +2793,7 @@ public object FfiConverterTypeFfiLinuxControl: FfiConverter<FfiLinuxControl, Lon
 
 public interface FfiLinuxHost {
 
-    fun `confirm`(`command`: kotlin.String, `control`: FfiLinuxControl): kotlin.Boolean
+    fun `confirm`(`command`: kotlin.String, `purpose`: kotlin.String, `control`: FfiLinuxControl): kotlin.Boolean
 
     fun `execute`(`command`: kotlin.String, `control`: FfiLinuxControl): FfiLinuxResult
 
@@ -2911,7 +2911,7 @@ open class FfiLinuxHostImpl: Disposable, AutoCloseable, FfiLinuxHost
         }
     }
 
-    override fun `confirm`(`command`: kotlin.String, `control`: FfiLinuxControl): kotlin.Boolean {
+    override fun `confirm`(`command`: kotlin.String, `purpose`: kotlin.String, `control`: FfiLinuxControl): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
@@ -2919,6 +2919,7 @@ open class FfiLinuxHostImpl: Disposable, AutoCloseable, FfiLinuxHost
         it,
 
         FfiConverterString.lower(`command`),
+        FfiConverterString.lower(`purpose`),
         FfiConverterTypeFfiLinuxControl.lower(`control`),_status)
 }
     }
@@ -2960,11 +2961,12 @@ open class FfiLinuxHostImpl: Disposable, AutoCloseable, FfiLinuxHost
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceFfiLinuxHost {
     internal object `confirm`: UniffiCallbackInterfaceFfiLinuxHostMethod0 {
-        override fun callback(`uniffiHandle`: Long,`command`: RustBuffer.ByValue,`control`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
+        override fun callback(`uniffiHandle`: Long,`command`: RustBuffer.ByValue,`purpose`: RustBuffer.ByValue,`control`: Long,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,) {
             val uniffiObj = FfiConverterTypeFfiLinuxHost.handleMap.get(uniffiHandle)
             val makeCall = { ->
                 uniffiObj.`confirm`(
                     FfiConverterString.lift(`command`),
+                    FfiConverterString.lift(`purpose`),
                     FfiConverterTypeFfiLinuxControl.lift(`control`),
                 )
             }

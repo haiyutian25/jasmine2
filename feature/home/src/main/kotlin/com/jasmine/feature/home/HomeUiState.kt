@@ -89,7 +89,7 @@ internal data class ChatMessageUi(
 }
 
 internal data class PinPrompt(val id: Long, val manual: Boolean, val choices: List<ChatPinChoice>)
-internal data class LinuxPrompt(val id: Long, val command: String)
+internal data class LinuxPrompt(val id: Long, val command: String, val purpose: String)
 
 internal data class HomeUiState(
     val messages: List<ChatMessageUi> = emptyList(),

@@ -99,19 +99,25 @@ class SettingsMenuTest {
     }
 
     @Test
-    fun linuxApprovalShowsTheWholeCommandAndNeverReusesAnAnswer() {
+    fun linuxApprovalShowsEachPurposeAndWholeCommandAndNeverReusesAnAnswer() {
         val first = "cat /etc/alpine-release\npwd"
-        val prompt = mutableStateOf(LinuxPrompt(1, first))
+        val firstPurpose = "查看 Alpine 版本和当前工作目录。"
+        val prompt = mutableStateOf(LinuxPrompt(1, first, firstPurpose))
         val replies = mutableListOf<Boolean>()
         compose.setContent {
             JasmineTheme(darkTheme = false) {
                 LinuxCommandDialog(prompt.value) { replies.add(it) }
             }
         }
+        compose.onNodeWithText("AI 说明的用途").assertIsDisplayed()
+        compose.onNodeWithText(firstPurpose).assertIsDisplayed()
         compose.onNodeWithText(first).assertIsDisplayed()
+        capture("linux-purpose", dialog = true)
         compose.runOnIdle { assertEquals(emptyList<Boolean>(), replies) }
         click("拒绝")
-        compose.runOnIdle { prompt.value = LinuxPrompt(2, "ls -la") }
+        compose.runOnIdle { prompt.value = LinuxPrompt(2, "ls -la", "列出目录中的隐藏文件。") }
+        compose.onNodeWithText(firstPurpose).assertDoesNotExist()
+        compose.onNodeWithText("列出目录中的隐藏文件。").assertIsDisplayed()
         compose.onNodeWithText("ls -la").assertIsDisplayed()
         compose.runOnIdle { assertEquals(listOf(false), replies) }
         click("仅允许这次")

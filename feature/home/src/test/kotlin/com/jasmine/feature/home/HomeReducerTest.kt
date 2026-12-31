@@ -15,9 +15,10 @@ class HomeReducerTest {
     @Test
     fun linuxApprovalCannotSurviveCancellationOrConversationChanges() {
         val sending = HomeReducer.reduce(HomeUiState(), HomeMutation.ChatSendStarted(1, 2, "test"))
-        val request = HomeMutation.LinuxPromptChanged(LinuxPrompt(3, "pwd"))
+        val request = HomeMutation.LinuxPromptChanged(LinuxPrompt(3, "pwd", "确认当前工作目录"))
         val pending = HomeReducer.reduce(sending, request)
         assertEquals("pwd", pending.linuxPrompt?.command)
+        assertEquals("确认当前工作目录", pending.linuxPrompt?.purpose)
         assertEquals(ChatToolKind.SHELL, toolKindFor("linux_shell"))
         for (end in listOf(
             HomeMutation.ChatCancelled(2),

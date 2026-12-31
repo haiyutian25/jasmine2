@@ -127,7 +127,7 @@ private fun previewMessage(step: Int): ChatMessageUi {
                 previewTool(
                     callId = "preview-shell",
                     name = "run_command",
-                    arguments = """{"command":"python example.py"}""",
+                    arguments = """{"command":"python example.py","purpose":"运行示例脚本，核对计算结果。"}""",
                     output = "0.2",
                     running = step == 2,
                     durationMs = 700,

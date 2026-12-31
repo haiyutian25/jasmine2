@@ -37,6 +37,8 @@ class LinuxDeviceSmoke {
     private val send = hasContentDescription("发送") and hasClickAction()
     private val denied = "touch denied"
     private val allowed = "test ! -e denied && cat proof && pwd"
+    private val deniedPurpose = "创建一个用于测试拒绝操作的文件。"
+    private val allowedPurpose = "确认未创建文件，再读取验证内容并检查工作目录。"
 
     private fun mark(step: String) = ins.sendStatus(2, Bundle().apply { putString("stream", "\nCHECK $step\n") })
 
@@ -107,14 +109,21 @@ class LinuxDeviceSmoke {
                 scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                 submit("检查命令确认")
                 until(hasText(denied) and hasAnyAncestor(isDialog()))
+                ui.onNode(hasText(deniedPurpose) and hasAnyAncestor(isDialog())).assertIsDisplayed()
                 check(requests.single().getJSONArray("tools").toString().contains("linux_shell"))
                 capture("linux-confirm", dialog = true)
                 click("拒绝")
                 until(hasText(allowed) and hasAnyAncestor(isDialog()))
+                ui.onNode(hasText(allowedPurpose) and hasAnyAncestor(isDialog())).assertIsDisplayed()
                 check(requests[1].getJSONArray("messages").toString().contains("E_TOOL_CONFIRMATION_REQUIRED"))
                 mark("denial returned to model")
                 click("仅允许这次")
                 until(hasText("本地验证通过", substring = true))
+                ui.onNodeWithText(deniedPurpose).assertExists()
+                ui.onNodeWithText(allowedPurpose).assertIsDisplayed()
+                ui.onNodeWithText("jasmine-63", substring = true).assertDoesNotExist()
+                ui.onNodeWithText(allowedPurpose).performClick()
+                until(hasText("jasmine-63", substring = true))
                 val result = requests[2].getJSONArray("messages").toString()
                 check(result.contains("exit_code=0") && result.contains("jasmine-63") && result.contains("root"))
                 check(runBlocking { linux.run("test ! -e denied").exitCode } == 0)
@@ -152,7 +161,8 @@ class LinuxDeviceSmoke {
                 requests.add(JSONObject(bytes.toString(Charsets.UTF_8)))
                 val n = requests.size
                 val command = if (n == 1) denied else allowed
-                val arguments = JSONObject.quote(JSONObject().put("command", command).toString())
+                val purpose = if (n == 1) deniedPurpose else allowedPurpose
+                val arguments = JSONObject.quote(JSONObject().put("command", command).put("purpose", purpose).toString())
                 val answer = if (n <= 2) {
                     """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"test$n","type":"function","function":{"name":"linux_shell","arguments":$arguments}}]},"finish_reason":"tool_calls"}]}"""
                 } else {

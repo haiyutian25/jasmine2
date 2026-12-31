@@ -4,14 +4,17 @@ use std::{io::Write, net::TcpListener, sync::Mutex, time::Duration};
 
 #[derive(Default)]
 struct Host {
-    reviewed: Mutex<Vec<String>>,
+    reviewed: Mutex<Vec<(String, String)>>,
     ran: Mutex<Vec<String>>,
 }
 
 impl FfiLinuxHost for Host {
-    fn confirm(&self, command: String, control: Arc<FfiLinuxControl>) -> bool {
+    fn confirm(&self, command: String, purpose: String, control: Arc<FfiLinuxControl>) -> bool {
         assert!(!control.cancelled());
-        self.reviewed.lock().unwrap().push(command.clone());
+        self.reviewed
+            .lock()
+            .unwrap()
+            .push((command.clone(), purpose));
         command == "pwd"
     }
 
@@ -31,11 +34,16 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
     let address = socket.local_addr().unwrap();
     let server = std::thread::spawn(move || {
         let mut requests = Vec::new();
-        let call = |index: usize, command: &str| {
+        let call = |index: usize, args: serde_json::Value| {
             json!({"index":index, "id":format!("cmd_{index}"), "type":"function",
-                "function":{"name":"linux_shell","arguments":json!({"command":command}).to_string()}})
+                "function":{"name":"linux_shell","arguments":args.to_string()}})
         };
-        let commands = json!({"choices":[{"delta":{"tool_calls":[call(0, "pwd"), call(1, "id")]},
+        let commands = json!({"choices":[{"delta":{"tool_calls":[
+            call(0, json!({"command":"pwd","purpose":"查看当前目录"})),
+            call(1, json!({"command":"id","purpose":"检查用户身份"})),
+            call(2, json!({"command":"ls"})),
+            call(3, json!({"command":"date","purpose":"  "})),
+        ]},
                                          "finish_reason":"tool_calls"}]});
         let done = json!({"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]});
         for event in [&commands, &done, &done] {
@@ -52,6 +60,7 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
     let storage = temp_storage("linux-session");
     let runtime = AgentRuntime::from_bytes(EMBEDDED_ARTIFACT, storage.clone()).unwrap();
     let host = Arc::new(Host::default());
+    let mut cards = Vec::new();
     for enabled in [true, false] {
         let request = SessionRequest {
             prompt: "linux_shell".into(),
@@ -73,6 +82,9 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
         .unwrap();
         loop {
             match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+                SessionEvent::ToolCall(_, name, args) if name == "linux_shell" => {
+                    cards.push(serde_json::from_str::<serde_json::Value>(&args).unwrap());
+                }
                 SessionEvent::Finished => break,
                 SessionEvent::Error(code, detail) => panic!("{code}: {detail}"),
                 _ => {}
@@ -80,12 +92,30 @@ fn linux_is_opt_in_and_each_call_needs_its_own_approval() {
         }
     }
     let requests = server.join().unwrap();
-    assert_eq!(*host.reviewed.lock().unwrap(), ["pwd", "id"]);
+    assert_eq!(
+        *host.reviewed.lock().unwrap(),
+        [
+            ("pwd".into(), "查看当前目录".into()),
+            ("id".into(), "检查用户身份".into()),
+        ]
+    );
+    assert_eq!(cards[0]["purpose"], "查看当前目录");
+    assert_eq!(cards[1]["purpose"], "检查用户身份");
     assert_eq!(*host.ran.lock().unwrap(), ["pwd"]);
-    assert!(requests[0]["tools"].to_string().contains("linux_shell"));
+    let tool = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["function"]["name"] == "linux_shell")
+        .unwrap();
+    assert_eq!(
+        tool["function"]["parameters"]["required"],
+        json!(["command", "purpose"])
+    );
     let results = requests[1]["messages"].to_string();
     assert!(results.contains("exit_code=0") && results.contains("/root"));
     assert!(results.contains("E_TOOL_CONFIRMATION_REQUIRED"));
+    assert!(results.contains("E_TOOL_ARGS"));
     assert!(!requests[2]["tools"].to_string().contains("linux_shell"));
     drop(runtime);
     std::fs::remove_dir_all(storage).unwrap();

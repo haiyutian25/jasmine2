@@ -15,11 +15,11 @@ internal class LinuxHost(
     private val active: () -> Boolean,
     private val send: (ChatStreamEvent.LinuxRequest) -> Boolean,
 ) : FfiLinuxHost {
-    override fun confirm(command: String, control: FfiLinuxControl): Boolean = control.use {
+    override fun confirm(command: String, purpose: String, control: FfiLinuxControl): Boolean = control.use {
         try {
             if (!active() || !linux.enabled || control.cancelled()) return false
             val decision = CompletableFuture<Boolean>()
-            if (!send(ChatStreamEvent.LinuxRequest(command) { decision.complete(it) })) return false
+            if (!send(ChatStreamEvent.LinuxRequest(command, purpose) { decision.complete(it) })) return false
             while (active() && linux.enabled && !control.cancelled()) {
                 try {
                     return decision.get(100, TimeUnit.MILLISECONDS) && linux.enabled && active()

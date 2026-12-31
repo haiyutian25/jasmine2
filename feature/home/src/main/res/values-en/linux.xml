@@ -18,6 +18,7 @@
     <string name="linux_failed">Could not complete the operation. Check free space and the Linux environment, then try again.</string>
     <string name="linux_exit">Exit code %1$d</string>
     <string name="linux_review">Allow AI to run this command?</string>
+    <string name="linux_purpose">Purpose stated by AI</string>
     <string name="linux_send">Runs in Alpine Linux on this phone. Output is sent to the current model and saved in chat history.</string>
     <string name="linux_allow">Allow once</string>
     <string name="linux_deny">Deny</string>
